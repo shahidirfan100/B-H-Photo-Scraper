@@ -137,7 +137,7 @@ async function main() {
                     maxAgeSecs: 180, // 3 minutes max session age
                 },
             },
-            maxConcurrency: 8, // Optimized for speed with stealth
+            maxConcurrency: 4, // Reduced for better stealth
             requestHandlerTimeoutSecs: 90, // Longer timeout
             retryOnBlocked: true, // Retry on 403/429
             preNavigationHooks: [
@@ -157,6 +157,12 @@ async function main() {
                     const readingDelay = Math.random() * 1500 + 500; // 0.5-2 seconds reading (reduced)
                     const totalDelay = baseDelay + readingDelay;
                     await new Promise(resolve => setTimeout(resolve, totalDelay));
+
+                    // Extra delay for category/list pages to avoid rate limiting
+                    if (crawlingContext.request.url.includes('/c/buy/')) {
+                        const extraDelay = Math.random() * 3000 + 2000; // 2-5 seconds extra
+                        await new Promise(resolve => setTimeout(resolve, extraDelay));
+                    }
 
                     // Latest browser versions (Nov 2025)
                     const userAgents = [
