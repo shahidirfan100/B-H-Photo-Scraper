@@ -1,0 +1,65 @@
+{
+  "title": "B&H Photo Scraper",
+  "description": "Scrape products from B&H Photo. Provide either searchTerm/category OR a B&H Photo search URL (startUrl, url, or startUrls). Actor paginates and optionally scrapes detail pages.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "startUrls": {
+      "title": "Start URLs",
+      "type": "array",
+      "description": "Array of B&H Photo URLs to start scraping from.",
+      "items": {
+        "type": "string"
+      },
+      "editor": "stringList"
+    },
+    "searchTerm": {
+      "title": "Search Term (if not using Start URL)",
+      "type": "string",
+      "description": "Product search term, e.g., 'camera', 'lens', 'tripod'.",
+      "editor": "textfield",
+      "prefill": "camera"
+    },
+    "category": {
+      "title": "Category (optional)",
+      "type": "string",
+      "description": "Product category path, e.g., 'Digital-Cameras/ci/9811'.",
+      "editor": "textfield"
+    },
+    "collectDetails": {
+      "title": "Collect product details",
+      "type": "boolean",
+      "description": "If enabled, scraper opens product detail pages for full description and images.",
+      "editor": "checkbox",
+      "default": true
+    },
+    "results_wanted": {
+      "title": "Maximum number of products",
+      "type": "integer",
+      "description": "The maximum number of products to collect. Leave empty to collect all available products.",
+      "minimum": 1,
+      "default": 100,
+      "editor": "number"
+    },
+    "max_pages": {
+      "title": "Maximum number of pages",
+      "type": "integer",
+      "description": "A safety cap on the number of search result pages to visit.",
+      "minimum": 1,
+      "editor": "number",
+      "default": 20
+    },
+    "proxyConfiguration": {
+      "title": "Proxy configuration",
+      "type": "object",
+      "description": "Use Apify Proxy (residential recommended for B&H Photo).",
+      "editor": "proxy",
+      "default": {
+        "useApifyProxy": true,
+        "apifyProxyGroups": ["RESIDENTIAL"]
+      }
+    }
+  },
+  "required": [],
+  "additionalProperties": true
+}
