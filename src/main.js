@@ -126,40 +126,135 @@ async function main() {
 
         const crawler = new CheerioCrawler({
             proxyConfiguration: proxyConf,
-            maxRequestRetries: 3,
+            maxRequestRetries: 5, // Increased retries with backoff
             useSessionPool: true,
-            maxConcurrency: 5, // Lower concurrency for stealth
-            requestHandlerTimeoutSecs: 60,
+            sessionPoolOptions: {
+                maxPoolSize: 20, // Aggressive session rotation
+                sessionOptions: {
+                    maxUsageCount: 5, // Rotate sessions frequently
+                    maxAgeSecs: 180, // 3 minutes max session age
+                },
+            },
+            maxConcurrency: 2, // Very low concurrency for maximum stealth
+            requestHandlerTimeoutSecs: 90, // Longer timeout
+            retryOnBlocked: true, // Retry on 403/429
             preNavigationHooks: [
                 async (crawlingContext, gotOptions) => {
-                    // Add random delay
-                    const delay = Math.random() * 2000 + 1000; // 1-3 seconds
-                    await new Promise(resolve => setTimeout(resolve, delay));
-                    // Add user agent rotation
+                    // Exponential backoff with jitter for retries
+                    const retryCount = crawlingContext.session?.retryCount || 0;
+                    if (retryCount > 0) {
+                        const baseDelay = Math.pow(2, retryCount) * 1000; // Exponential
+                        const jitter = Math.random() * 1000; // Jitter
+                        const totalDelay = baseDelay + jitter;
+                        crawlerLog.info(`Retry ${retryCount}: waiting ${totalDelay}ms`);
+                        await new Promise(resolve => setTimeout(resolve, totalDelay));
+                    }
+
+                    // Human-like delays with reading time simulation
+                    const baseDelay = Math.random() * 3000 + 2000; // 2-5 seconds base
+                    const readingDelay = Math.random() * 2000 + 1000; // 1-3 seconds reading
+                    const totalDelay = baseDelay + readingDelay;
+                    await new Promise(resolve => setTimeout(resolve, totalDelay));
+
+                    // Latest browser versions (Nov 2025)
                     const userAgents = [
-                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-                        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-                        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
+                        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0'
                     ];
+                    const selectedUA = userAgents[Math.floor(Math.random() * userAgents.length)];
+
+                    // Complete client hint headers with version consistency
+                    const isChrome = selectedUA.includes('Chrome');
+
                     gotOptions.headers = {
                         ...gotOptions.headers,
-                        'User-Agent': userAgents[Math.floor(Math.random() * userAgents.length)],
-                        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-                        'Accept-Language': 'en-US,en;q=0.5',
-                        'Accept-Encoding': 'gzip, deflate',
-                        'DNT': '1',
+                        'User-Agent': selectedUA,
+                        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+                        'Accept-Language': 'en-US,en;q=0.9',
+                        'Accept-Encoding': 'gzip, deflate, br',
                         'Connection': 'keep-alive',
                         'Upgrade-Insecure-Requests': '1',
+                        'Sec-Fetch-Dest': 'document',
+                        'Sec-Fetch-Mode': 'navigate',
+                        'Sec-Fetch-Site': 'none',
+                        'Sec-Fetch-User': '?1',
+                        'Cache-Control': 'max-age=0',
+                        'Pragma': 'no-cache',
+                        // No DNT header - avoid bot signatures
+                        // Add client hints for Chrome
+                        ...(isChrome && {
+                            'Sec-Ch-Ua': `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`,
+                            'Sec-Ch-Ua-Mobile': '?0',
+                            'Sec-Ch-Ua-Platform': '"Windows"',
+                        }),
+                        // Add Firefox specific headers
+                        ...(!isChrome && {
+                            'Sec-Fetch-Site': 'cross-site',
+                            'Sec-Purpose': 'prefetch',
+                        }),
                     };
+
+                    // Natural request pacing - simulate human browsing patterns
+                    const referers = [
+                        'https://www.google.com/',
+                        'https://www.bing.com/',
+                        'https://duckduckgo.com/',
+                        undefined // Sometimes no referer
+                    ];
+                    const selectedReferer = referers[Math.floor(Math.random() * referers.length)];
+
+                    if (selectedReferer) {
+                        gotOptions.headers['Referer'] = selectedReferer;
+                    }
+
+                    // Network latency simulation
+                    const latencyDelay = Math.random() * 500 + 200; // 200-700ms
+                    await new Promise(resolve => setTimeout(resolve, latencyDelay));
+
+                    crawlerLog.info(`Network simulation: ${latencyDelay}ms latency, referer: ${selectedReferer || 'none'}`);
                 }
             ],
             async requestHandler({ request, $, enqueueLinks, log: crawlerLog }) {
+                // Check for blocking indicators
+                const statusCode = request.statusCode || 200;
+                if (statusCode === 403 || statusCode === 429) {
+                    crawlerLog.error(`Blocked! Status: ${statusCode} for ${request.url}`);
+                    throw new Error(`Request blocked with status ${statusCode}`);
+                }
+
                 const label = request.userData?.label || 'LIST';
                 const pageNo = request.userData?.pageNo || 1;
 
                 if (label === 'LIST') {
+                    crawlerLog.info(`Processing LIST page: ${request.url}`);
+                    const pageHtml = $.html();
+                    crawlerLog.info(`Page HTML length: ${pageHtml.length} characters`);
+
                     const links = findProductLinks($, request.url);
-                    crawlerLog.info(`LIST ${request.url} -> found ${links.length} product links`);
+                    crawlerLog.info(`Found ${links.length} product links on page`);
+
+                    if (links.length === 0) {
+                        // Debug: check what the page contains
+                        const bodyText = $('body').text().substring(0, 500);
+                        crawlerLog.info(`Page body preview: ${bodyText}...`);
+                        const allLinks = $('a').length;
+                        crawlerLog.info(`Total links on page: ${allLinks}`);
+                        const productLinks = $('a[href*="/c/product/"]').length;
+                        crawlerLog.info(`Product-like links: ${productLinks}`);
+
+                        // Check for JSON data in scripts
+                        const scripts = $('script').filter((_, el) => {
+                            const text = $(el).html() || '';
+                            return text.includes('product') || text.includes('Product');
+                        });
+                        crawlerLog.info(`Scripts with product data: ${scripts.length}`);
+                        if (scripts.length > 0) {
+                            const scriptText = scripts.first().html().substring(0, 200);
+                            crawlerLog.info(`Script preview: ${scriptText}...`);
+                        }
+                    }
 
                     if (collectDetails) {
                         const remaining = RESULTS_WANTED - saved;
@@ -167,6 +262,8 @@ async function main() {
                         if (toEnqueue.length) {
                             await enqueueLinks({ urls: toEnqueue, userData: { label: 'DETAIL' } });
                             crawlerLog.info(`Enqueued ${toEnqueue.length} product detail pages`);
+                        } else {
+                            crawlerLog.info('No products to enqueue');
                         }
                     } else {
                         const remaining = RESULTS_WANTED - saved;
@@ -175,6 +272,8 @@ async function main() {
                             await Dataset.pushData(toPush.map(u => ({ url: u, _source: 'bhphotovideo.com' })));
                             saved += toPush.length;
                             crawlerLog.info(`Saved ${toPush.length} basic product URLs`);
+                        } else {
+                            crawlerLog.info('No basic URLs to save');
                         }
                     }
 
@@ -186,11 +285,11 @@ async function main() {
                         } else {
                             crawlerLog.info('No next page found, ending pagination');
                         }
+                    } else {
+                        crawlerLog.info(`Stopping: saved=${saved}, wanted=${RESULTS_WANTED}, page=${pageNo}, max=${MAX_PAGES}`);
                     }
                     return;
-                }
-
-                if (label === 'DETAIL') {
+                }                if (label === 'DETAIL') {
                     if (saved >= RESULTS_WANTED) {
                         crawlerLog.info('Reached results limit, skipping detail page');
                         return;

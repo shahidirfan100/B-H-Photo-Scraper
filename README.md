@@ -4,13 +4,14 @@ Extract comprehensive product data from B&H Photo, the world's largest photograp
 
 ## 🚀 Key Features
 
-- **Comprehensive Data Extraction**: Scrape product names, brands, prices, descriptions, images, reviews, and availability.
+- **Comprehensive Data Extraction**: Scrape product names, brands, prices, descriptions, images, reviews, and stock status.
 - **Flexible Input Options**: Start from category pages, search terms, or specific URLs.
 - **Pagination Support**: Automatically handles multiple pages of results.
 - **Detail Page Scraping**: Optionally visit individual product pages for full details.
 - **Stock and Review Data**: Includes real-time stock status and customer review counts.
+- **World-Class Stealth**: Advanced anti-detection measures with latest browser headers, session rotation, and human-like timing.
 - **SEO Optimized Output**: Structured data perfect for e-commerce analysis and comparison tools.
-- **Production Ready**: Built for reliability with error handling and rate limiting.
+- **Production Ready**: Built for reliability with error handling, retries, and exponential backoff.
 
 ## 📊 What Data Do You Get?
 
@@ -119,8 +120,15 @@ Each scraped product includes:
 
 - **Data Freshness**: Real-time scraping for current prices and availability
 - **Geographic Access**: May require proxies for international access
-- **Rate Limits**: Respects website limits with built-in delays
-- **JavaScript Disabled**: Works without browser rendering for speed
+- **Rate Limits**: Advanced stealth measures prevent blocking while maintaining speed
+- **JavaScript Disabled**: Works without browser rendering for optimal performance
+
+## 🔒 Security & Compliance
+
+- **Stealth Technology**: Latest anti-detection techniques (Nov 2025 browser versions, client hints, session rotation)
+- **No Bot Signatures**: Removes identifying headers while maintaining compatibility
+- **Exponential Backoff**: Intelligent retry logic with jitter for failed requests
+- **Session Management**: Aggressive rotation prevents tracking
 
 ## 🔍 Use Cases
 
@@ -134,15 +142,17 @@ Each scraped product includes:
 
 ### Common Issues
 
-- **No Results**: Check URL format and proxy settings
+- **No Results**: Check URL format, proxy settings, and stealth headers
+- **403 Errors**: Automatic retry with exponential backoff and session rotation
 - **Incomplete Data**: Enable `collectDetails` for full information
-- **Rate Limiting**: Use proxies and reduce concurrency
+- **Blocking**: Advanced stealth measures handle anti-bot protection
 
 ### Best Practices
 
 - Start with small result sets for testing
-- Use category URLs for targeted scraping
-- Monitor dataset size and costs
+- Use residential proxies for maximum stealth
+- Monitor logs for stealth mode activation
+- Allow time for exponential backoff on retries
 
 ## 📞 Support
 
