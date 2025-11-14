@@ -45,6 +45,8 @@ async function main() {
         if (url) initial.push(url);
         if (!initial.length) initial.push(buildStartUrl(searchTerm, category));
 
+        log.info(`Starting URLs: ${initial.join(', ')}`);
+
         const proxyConf = proxyConfiguration ? await Actor.createProxyConfiguration({ ...proxyConfiguration }) : undefined;
 
         let saved = 0;
@@ -135,7 +137,7 @@ async function main() {
                     maxAgeSecs: 180, // 3 minutes max session age
                 },
             },
-            maxConcurrency: 2, // Very low concurrency for maximum stealth
+            maxConcurrency: 5, // Balanced concurrency for speed and stealth
             requestHandlerTimeoutSecs: 90, // Longer timeout
             retryOnBlocked: true, // Retry on 403/429
             preNavigationHooks: [
@@ -146,7 +148,7 @@ async function main() {
                         const baseDelay = Math.pow(2, retryCount) * 1000; // Exponential
                         const jitter = Math.random() * 1000; // Jitter
                         const totalDelay = baseDelay + jitter;
-                        crawlerLog.info(`Retry ${retryCount}: waiting ${totalDelay}ms`);
+                        log.info(`Retry ${retryCount}: waiting ${totalDelay}ms`);
                         await new Promise(resolve => setTimeout(resolve, totalDelay));
                     }
 
@@ -213,7 +215,7 @@ async function main() {
                     const latencyDelay = Math.random() * 500 + 200; // 200-700ms
                     await new Promise(resolve => setTimeout(resolve, latencyDelay));
 
-                    crawlerLog.info(`Network simulation: ${latencyDelay}ms latency, referer: ${selectedReferer || 'none'}`);
+                    log.info(`Network simulation: ${latencyDelay}ms latency, referer: ${selectedReferer || 'none'}`);
                 }
             ],
             async requestHandler({ request, $, enqueueLinks, log: crawlerLog }) {
