@@ -137,7 +137,7 @@ async function main() {
                     maxAgeSecs: 180, // 3 minutes max session age
                 },
             },
-            maxConcurrency: 4, // Reduced for better stealth
+            maxConcurrency: 5, // Balanced concurrency for speed and stealth
             requestHandlerTimeoutSecs: 90, // Longer timeout
             retryOnBlocked: true, // Retry on 403/429
             preNavigationHooks: [
@@ -153,16 +153,10 @@ async function main() {
                     }
 
                     // Human-like delays with reading time simulation
-                    const baseDelay = Math.random() * 2000 + 1000; // 1-3 seconds base (reduced)
-                    const readingDelay = Math.random() * 1500 + 500; // 0.5-2 seconds reading (reduced)
+                    const baseDelay = Math.random() * 3000 + 2000; // 2-5 seconds base
+                    const readingDelay = Math.random() * 2000 + 1000; // 1-3 seconds reading
                     const totalDelay = baseDelay + readingDelay;
                     await new Promise(resolve => setTimeout(resolve, totalDelay));
-
-                    // Extra delay for category/list pages to avoid rate limiting
-                    if (crawlingContext.request.url.includes('/c/buy/')) {
-                        const extraDelay = Math.random() * 3000 + 2000; // 2-5 seconds extra
-                        await new Promise(resolve => setTimeout(resolve, extraDelay));
-                    }
 
                     // Latest browser versions (Nov 2025)
                     const userAgents = [
@@ -308,7 +302,6 @@ async function main() {
                         crawlerLog.info(`Processing product: ${request.url}`);
                         if (!data.name) data.name = $('h1[data-selenium="productTitle"], h1.product-title, .product-name, h1').first().text().trim() || null;
                         if (!data.brand) data.brand = $('[data-selenium="productBrand"], .brand, .manufacturer, .brand-name').first().text().trim() || null;
-                        if (!data.category) data.category = $('[data-selenium="breadcrumb"], .breadcrumb, .breadcrumbs a').last().text().trim() || category || null;
                         if (!data.price) {
                             const priceSelectors = '[data-selenium="productPrice"], .price, .current-price, .sale-price, .price-current';
                             const priceText = $(priceSelectors).first().text().trim();
@@ -316,7 +309,7 @@ async function main() {
                             data.price = priceMatch ? parseFloat(priceMatch[1]) : null;
                         }
                         if (!data.description_html) {
-                            const descSelectors = '[data-selenium="productDescription"], .description, .product-description, .details, .product-details, .specs, .overview';
+                            const descSelectors = '[data-selenium="productDescription"], .description, .product-description, .details, .product-details';
                             const desc = $(descSelectors).first();
                             data.description_html = desc && desc.length ? String(desc.html()).trim() : null;
                         }
@@ -333,7 +326,7 @@ async function main() {
                             // if (mainImg) data.featured_image = toAbs(mainImg, request.url);
                         }
                         if (!data.reviews) {
-                            const reviewSelectors = '[data-selenium="reviewCount"], .reviews, .review-count, .rating-count, .review-summary, [data-testid*="review"]';
+                            const reviewSelectors = '[data-selenium="reviewCount"], .reviews, .review-count, .rating-count';
                             const reviewText = $(reviewSelectors).first().text().trim();
                             const reviewMatch = reviewText.match(/(\d+)/);
                             data.reviews = reviewMatch ? parseInt(reviewMatch[1]) : null;
