@@ -428,8 +428,6 @@ Actor.main(async () => {
 
     const input = (await Actor.getInput()) || {};
     const {
-        searchTerm = '',
-        category = '',
         results_wanted: RESULTS_WANTED_RAW = 100,
         max_pages: MAX_PAGES_RAW = 50,
         collectDetails = true,
@@ -462,8 +460,7 @@ Actor.main(async () => {
     });
 
     log.info('Input received', {
-        searchTerm,
-        category,
+        // `searchTerm` and `category` are no longer required in schema; use direct URL(s)
         RESULTS_WANTED,
         MAX_PAGES,
         collectDetails,
@@ -504,14 +501,10 @@ Actor.main(async () => {
         }
     }
 
-    if (!initialUrls.length && searchTerm) {
-        const searchUrl = buildSearchUrl(searchTerm, category);
-        initialUrls.push(searchUrl);
-        log.info('Using keyword search URL', { searchUrl });
-    }
-
     if (!initialUrls.length) {
-        throw new Error('You must provide either `searchTerm`, `url`, `startUrl`, or `startUrls` in the input.');
+        // Enforce URL-only inputs in runtime because the input schema doesn't allow complex
+        // `anyOf` validation. Apify QA expects direct URLs for reproducibility.
+        throw new Error('You must provide either `url`, `startUrl`, or `startUrls` in the input.');
     }
 
     // Deduplicate initial URLs
