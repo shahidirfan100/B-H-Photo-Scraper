@@ -1,406 +1,528 @@
 // main.js
 import { Actor, log } from 'apify';
-import { CheerioCrawler, RequestQueue } from 'crawlee';
-import HeaderGenerator from 'header-generator';
+import { CheerioCrawler, Dataset } from 'crawlee';
+import { HeaderGenerator } from 'header-generator';
+import { JSDOM } from 'jsdom';
+
+// ---------- Helper utilities ----------
 
 /**
- * Build the primary search URL for a keyword search.
- * We mimic B&H's typical search URLs that use `Ntt`, `N`, and `InitialSearch`.
+ * Clamp and sanitize integer input.
+ */
+const clampInt = (value, { min, max, defaultValue }) => {
+    const num = Number.isFinite(Number(value)) ? Number(value) : defaultValue;
+    return Math.min(Math.max(num, min), max);
+};
+
+/**
+ * Safely parse JSON from string, returning fallback on failure.
+ */
+const safeJsonParse = (str, fallback = null) => {
+    if (!str || typeof str !== 'string') return fallback;
+    try {
+        return JSON.parse(str);
+    } catch {
+        return fallback;
+    }
+};
+
+/**
+ * Build B&H keyword search URL.
  *
+ * We mimic B&H's typical search URLs that use `Ntt`, `N`, and `InitialSearch`.
  * Example:
- * https://www.bhphotovideo.com/c/search?Ntt=sony%20a7%20iv&N=0&InitialSearch=yes
+ *   https://www.bhphotovideo.com/c/search?Ntt=sony%20a7%20iv&N=0&InitialSearch=yes
  */
 const buildSearchUrl = (searchTerm, category) => {
     const base = 'https://www.bhphotovideo.com/c/search';
     const url = new URL(base);
     if (searchTerm) url.searchParams.set('Ntt', searchTerm.trim());
-
-    // If you know B&H category "N" values, map here. Otherwise default to 0.
-    if (category && category.trim()) {
-        url.searchParams.set('N', category.trim());
-    } else {
-        url.searchParams.set('N', '0');
-    }
-
+    // Default to a general search, B&H often expects N=0 for global search.
+    url.searchParams.set('N', '0');
+    // Helps ensure the site treats this as an initial keyword search.
     url.searchParams.set('InitialSearch', 'yes');
+    // If you know B&H category "N" values, you can plug them in here.
+    // If category is provided, override the default N.
+    if (category) url.searchParams.set('N', category.trim());
+    return url.toString();
+};
+
+// Some B&H search pages expect the `Ntt` query param. Use this as a conservative
+// fallback for keyword searches when the standard `q` param returns zero results
+// in static HTML.
+const buildSearchNttUrl = (searchTerm, category) => {
+    const base = 'https://www.bhphotovideo.com/c/search';
+    const url = new URL(base);
+    if (searchTerm) url.searchParams.set('Ntt', searchTerm.trim());
+    // Provide defaults that sometimes help the site render results server-side
+    url.searchParams.set('N', '0');
+    url.searchParams.set('InitialSearch', 'yes');
+    if (category) url.searchParams.set('N', category.trim());
+
     return url.toString();
 };
 
 /**
- * Fallback search URL (in case a different pattern is ever needed).
- * Currently same as buildSearchUrl, but split out for future changes.
+ * Convert relative URL to absolute using base.
  */
-const buildSearchFallbackUrl = (searchTerm, category) => buildSearchUrl(searchTerm, category);
+const toAbs = (href, base) => {
+    if (!href) return null;
+    try {
+        if (href.startsWith('http://') || href.startsWith('https://')) return href;
+        if (!base) return null;
+        return new URL(href, base).toString();
+    } catch {
+        return null;
+    }
+};
 
 /**
- * Turn cookies input into a Cookie header string.
- * Supports:
- * - Plain object: { name: value }
- * - cookiesJson: stringified array of cookie objects (Apify style)
+ * Normalize product URLs for dedupe if you want more control.
  */
-const buildCookieHeader = ({ cookies, cookiesJson }) => {
-    if (cookies && typeof cookies === 'object' && !Array.isArray(cookies)) {
-        return Object.entries(cookies)
-            .filter(([, v]) => v !== undefined && v !== null)
-            .map(([k, v]) => `${k}=${v}`)
-            .join('; ');
+const normalizeProductUrl = (url) => {
+    try {
+        const u = new URL(url);
+        // Strip tracking parameters commonly used by B&H
+        ['BI', 'smp', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].forEach((p) =>
+            u.searchParams.delete(p),
+        );
+        return u.toString();
+    } catch {
+        return url;
     }
+};
 
-    if (typeof cookiesJson === 'string' && cookiesJson.trim()) {
-        try {
-            const parsed = JSON.parse(cookiesJson);
-            if (Array.isArray(parsed)) {
-                return parsed
-                    .map((c) => {
-                        if (c && c.name && c.value !== undefined) return `${c.name}=${c.value}`;
-                        return null;
-                    })
-                    .filter(Boolean)
-                    .join('; ');
-            }
-        } catch (err) {
-            log.warning(`Failed to parse cookiesJson: ${(err && err.message) || err}`);
-        }
-    }
+// ---------- Extraction helpers ----------
+
+/**
+ * Parse currency from meta tags or visible price strings.
+ */
+const detectCurrency = ($) => {
+    const metaCurrency =
+        $('meta[property="product:price:currency"]').attr('content') ||
+        $('meta[itemprop="priceCurrency"]').attr('content') ||
+        $('meta[name="currency"]').attr('content');
+
+    if (metaCurrency) return metaCurrency.trim();
+
+    // fallback: search for $, €, £, etc.
+    const text = $('body').text();
+    if (text.includes('$')) return 'USD';
+    if (text.includes('€')) return 'EUR';
+    if (text.includes('£')) return 'GBP';
 
     return null;
 };
 
 /**
- * Extract product links from a search/listing page.
- * We rely on both semantic selectors and fallback regex extraction.
- */
-const findProductLinks = ($, baseUrl) => {
-    const linksSet = new Set();
-
-    const addHref = (href) => {
-        if (!href) return;
-        try {
-            const url = new URL(href, baseUrl).toString();
-            // Only keep B&H product URLs (usually /c/product/<id> or similar).
-            if (url.includes('/c/product/')) {
-                linksSet.add(url);
-            }
-        } catch {
-            // ignore invalid URLs
-        }
-    };
-
-    // 1) Highly specific selectors for B&H product tiles.
-    $('a[data-selenium="listingProductLink"], a[data-selenium*="productLink"], a[data-selenium*="productDetail"], a[data-selenium*="miniProductPage"]').each(
-        (_, el) => {
-            addHref($(el).attr('href'));
-        },
-    );
-
-    // 2) Generic "product tile" style selectors.
-    $('.product-tile a, .product-list a, [data-selenium*="miniProduct"] a, [data-selenium*="productListItem"] a').each((_, el) => {
-        addHref($(el).attr('href'));
-    });
-
-    // 3) Fallback: scan visible text containers that may hold a product anchor deeper.
-    $('[data-selenium*="product"], .search-result-item, .productItem, .result-item').each((_, el) => {
-        $(el)
-            .find('a')
-            .each((__, a) => {
-                addHref($(a).attr('href'));
-            });
-    });
-
-    // 4) Fallback: parse script tags for /c/product/ URLs.
-    $('script').each((_, el) => {
-        const text = $(el).html() || '';
-        if (!text) return;
-        const regex = /["'](\/c\/product\/[^"'?]+)["']/g;
-        let match;
-        while ((match = regex.exec(text)) !== null) {
-            addHref(match[1]);
-        }
-    });
-
-    return Array.from(linksSet);
-};
-
-/**
- * Find the "next page" URL for pagination.
- */
-const findNextPage = ($, currentUrl) => {
-    const current = new URL(currentUrl);
-
-    // 1) Try explicit "next" selectors.
-    const nextSelectors = [
-        'a[data-selenium="pagination_item_next"]',
-        'a[aria-label="Next"]',
-        'a[rel="next"]',
-        '.pagination a.next',
-        '.pagination-next a',
-    ];
-
-    for (const sel of nextSelectors) {
-        const el = $(sel).first();
-        if (el && el.attr('href')) {
-            try {
-                return new URL(el.attr('href'), currentUrl).toString();
-            } catch {
-                // ignore
-            }
-        }
-    }
-
-    // 2) Fallback: increment a query parameter such as `page`, `pn`, or `p`.
-    const url = new URL(currentUrl);
-    const paramCandidates = ['page', 'pn', 'p'];
-
-    for (const name of paramCandidates) {
-        if (url.searchParams.has(name)) {
-            const val = url.searchParams.get(name);
-            const num = parseInt(val, 10);
-            if (!Number.isNaN(num)) {
-                url.searchParams.set(name, String(num + 1));
-                return url.toString();
-            }
-        }
-    }
-
-    // 3) If none of them exist, set a page param starting at 2.
-    // (Some searches may not show ?page=1 but expect ?page=2 for next.)
-    url.searchParams.set('page', '2');
-    return url.toString();
-};
-
-/**
- * Extract JSON-LD blocks (application/ld+json) as parsed objects.
+ * Extract JSON-LD blocks from the page.
  */
 const extractJsonLdBlocks = ($) => {
     const blocks = [];
     $('script[type="application/ld+json"]').each((_, el) => {
-        const text = $(el).contents().text().trim();
-        if (!text) return;
+        const txt = $(el).contents().text().trim();
+        if (!txt) return;
         try {
-            const parsed = JSON.parse(text);
+            const parsed = JSON.parse(txt);
             if (Array.isArray(parsed)) {
                 blocks.push(...parsed);
             } else {
                 blocks.push(parsed);
             }
-        } catch {
-            // ignore malformed JSON-LD
+        } catch (err) {
+            // ignore invalid JSON-LD
         }
     });
     return blocks;
 };
 
 /**
- * Extract product data from a detail page.
+ * Extract product core fields from JSON-LD, if present.
  */
-const extractProduct = ($, url, context = {}) => {
-    const data = {
-        url,
-        name: null,
+const extractProductFromJsonLd = (jsonLdBlocks) => {
+    if (!jsonLdBlocks || !jsonLdBlocks.length) return null;
+
+    // Find Product or array containing Product
+    const productLd =
+        jsonLdBlocks.find((b) => b['@type'] === 'Product') ||
+        jsonLdBlocks.find((b) => Array.isArray(b['@type']) && b['@type'].includes('Product')) ||
+        jsonLdBlocks.find((b) => Array.isArray(b) && b.some((item) => item['@type'] === 'Product'));
+
+    if (!productLd) return null;
+
+    const product = Array.isArray(productLd) ? productLd.find((p) => p['@type'] === 'Product') : productLd;
+
+    if (!product) return null;
+
+    const result = {
+        name: product.name || null,
         brand: null,
-        sku: null,
-        mpn: null,
-        model: null,
+        sku: product.sku || null,
+        mpn: product.mpn || null,
+        model: product.model || null,
+        description: null,
+        images: [],
         price: null,
         currency: null,
         availability: null,
-        description: null,
-        images: [],
         rating: null,
         reviewCount: null,
         breadcrumbs: [],
-        category: context.category || null,
-        searchTerm: context.searchTerm || null,
-        fromUrl: context.from || null,
-        scrapedAt: new Date().toISOString(),
     };
 
-    const jsonLdBlocks = extractJsonLdBlocks($);
-    const productLd =
-        jsonLdBlocks.find((b) => b['@type'] === 'Product') ||
-        jsonLdBlocks.find((b) => Array.isArray(b['@type']) && b['@type'].includes('Product'));
-
-    if (productLd) {
-        data.name = data.name || productLd.name || null;
-        data.brand =
-            data.brand ||
-            (productLd.brand && (productLd.brand.name || productLd.brand['@id'] || productLd.brand)) ||
-            null;
-        data.sku = data.sku || productLd.sku || null;
-        data.mpn = data.mpn || productLd.mpn || null;
-        data.model = data.model || productLd.model || null;
-
-        if (productLd.offers) {
-            const offers = Array.isArray(productLd.offers) ? productLd.offers[0] : productLd.offers;
-            data.price = data.price || (offers && offers.price) || null;
-            data.currency = data.currency || (offers && (offers.priceCurrency || offers.pricecurrency)) || null;
-            data.availability =
-                data.availability || (offers && (offers.availability || offers.itemAvailability)) || null;
-        }
-
-        if (!data.description && productLd.description) {
-            if (typeof productLd.description === 'string') {
-                data.description = productLd.description;
-            } else if (productLd.description.text) {
-                data.description = productLd.description.text;
-            }
-        }
-
-        if (!data.images && productLd.image) {
-            data.images = Array.isArray(productLd.image) ? productLd.image : [productLd.image];
-        }
-
-        if (productLd.aggregateRating) {
-            data.rating = Number(productLd.aggregateRating.ratingValue) || null;
-            data.reviewCount = Number(
-                productLd.aggregateRating.reviewCount || productLd.aggregateRating.ratingCount,
-            ) || null;
-        }
-
-        if (productLd.breadcrumb) {
-            const bcItems = Array.isArray(productLd.breadcrumb) ? productLd.breadcrumb : [productLd.breadcrumb];
-            data.breadcrumbs = bcItems
-                .map((b) => {
-                    if (typeof b === 'string') return b;
-                    if (b.name) return b.name;
-                    return null;
-                })
-                .filter(Boolean);
+    if (product.brand) {
+        if (typeof product.brand === 'string') {
+            result.brand = product.brand;
+        } else if (product.brand.name) {
+            result.brand = product.brand.name;
         }
     }
 
-    // Fallbacks for title/name
-    if (!data.name) {
-        data.name =
-            $('[data-selenium="productTitle"], h1[itemprop="name"], h1.product-title, h1')
-                .first()
-                .text()
-                .trim() || null;
-    }
-
-    // Fallbacks for brand
-    if (!data.brand) {
-        data.brand =
-            $('[data-selenium="productBrand"], .brand-name, .manufacturer, [itemprop="brand"]')
-                .first()
-                .text()
-                .trim() || null;
-    }
-
-    // Fallbacks for price
-    if (!data.price) {
-        const priceText =
-            $('[data-selenium="productPrice"], .price-current, .product-price, [itemprop="price"]')
-                .first()
-                .text()
-                .trim() || '';
-        if (priceText) {
-            const numeric = priceText.replace(/[^0-9.,]/g, '');
-            data.price = numeric || null;
+    if (product.description) {
+        if (typeof product.description === 'string') {
+            result.description = product.description;
+        } else if (product.description.text) {
+            result.description = product.description.text;
         }
     }
-    if (!data.currency) {
-        const curMeta =
-            $('meta[property="product:price:currency"]').attr('content') ||
-            $('[itemprop="priceCurrency"]').attr('content') ||
-            null;
-        data.currency = curMeta || null;
+
+    if (product.image) {
+        if (Array.isArray(product.image)) {
+            result.images = product.image;
+        } else {
+            result.images = [product.image];
+        }
     }
 
-    // Fallbacks for availability
-    if (!data.availability) {
-        const availabilityText =
-            $('[data-selenium="inStockMessage"], .stock-status, [itemprop="availability"]')
-                .first()
-                .text()
-                .trim() || '';
-        if (availabilityText) data.availability = availabilityText;
+    if (product.offers) {
+        const offers = Array.isArray(product.offers) ? product.offers[0] : product.offers;
+        if (offers) {
+            if (offers.price) result.price = Number(offers.price) || offers.price;
+            if (offers.priceCurrency) result.currency = offers.priceCurrency;
+            if (offers.availability) result.availability = offers.availability;
+        }
     }
 
-    // Fallbacks for description
-    if (!data.description) {
-        data.description =
-            $('meta[name="description"]').attr('content') ||
-            $('[itemprop="description"], #longDescription, .description')
-                .first()
-                .text()
-                .trim() ||
-            null;
+    if (product.aggregateRating) {
+        const ar = product.aggregateRating;
+        if (ar.ratingValue) result.rating = Number(ar.ratingValue) || ar.ratingValue;
+        if (ar.reviewCount || ar.ratingCount) {
+            result.reviewCount = Number(ar.reviewCount || ar.ratingCount) || ar.reviewCount || ar.ratingCount;
+        }
     }
 
-    // Fallbacks for images
-    if (!data.images || data.images.length === 0) {
-        const imgUrls = new Set();
-        $('img[data-selenium*="productImage"], img.product-image, img[itemprop="image"], .product-image img').each(
-            (_, el) => {
-                const src =
-                    $(el).attr('src') ||
-                    $(el).attr('data-src') ||
-                    $(el).attr('data-lazy') ||
-                    $(el).attr('data-original');
-                if (!src) return;
-                try {
-                    imgUrls.add(new URL(src, url).toString());
-                } catch {
-                    // ignore
-                }
-            },
-        );
-        data.images = Array.from(imgUrls);
+    // Breadcrumbs from JSON-LD (sometimes present)
+    if (product.breadcrumb) {
+        const bc = Array.isArray(product.breadcrumb) ? product.breadcrumb : [product.breadcrumb];
+        result.breadcrumbs = bc
+            .map((item) => {
+                if (typeof item === 'string') return item;
+                if (item.name) return item.name;
+                return null;
+            })
+            .filter(Boolean);
     }
 
-    // Fallbacks for rating and review count
-    if (!data.rating) {
-        const ratingText =
-            $('[itemprop="ratingValue"], .rating-value')
-                .first()
-                .text()
-                .trim() || '';
-        const num = parseFloat(ratingText.replace(',', '.'));
-        if (!Number.isNaN(num)) data.rating = num;
-    }
-
-    if (!data.reviewCount) {
-        const reviewsText =
-            $('[itemprop="reviewCount"], .review-count')
-                .first()
-                .text()
-                .trim() || '';
-        const revNum = parseInt(reviewsText.replace(/[^0-9]/g, ''), 10);
-        if (!Number.isNaN(revNum)) data.reviewCount = revNum;
-    }
-
-    // Fallback for breadcrumbs
-    if (!data.breadcrumbs || data.breadcrumbs.length === 0) {
-        const crumbs = [];
-        $('[data-selenium="breadcrumb"] a, .breadcrumb a, nav[aria-label="breadcrumb"] a').each((_, el) => {
-            const text = $(el).text().trim();
-            if (text) crumbs.push(text);
-        });
-        data.breadcrumbs = crumbs;
-    }
-
-    return data;
+    return result;
 };
 
 /**
- * Heuristic to guess if a URL is a product detail page.
+ * Fallback: extract product details from DOM if JSON-LD is missing or incomplete.
  */
-const isProductDetailUrl = (url) => {
-    return url.includes('/c/product/');
+const extractProductFromDom = ($) => {
+    const name =
+        $('[data-selenium="productTitle"]').text().trim() ||
+        $('h1.product-title').text().trim() ||
+        $('h1[itemprop="name"]').text().trim() ||
+        $('h1').first().text().trim() ||
+        null;
+
+    const brand =
+        $('[data-selenium="productBrand"]').text().trim() ||
+        $('.product-brand').text().trim() ||
+        $('[itemprop="brand"] [itemprop="name"]').text().trim() ||
+        $('[itemprop="brand"]').text().trim() ||
+        null;
+
+    const sku =
+        $('[data-selenium="sku"]').text().trim() ||
+        $('.sku-number').text().trim() ||
+        $('[itemprop="sku"]').text().trim() ||
+        null;
+
+    const mpn = $('[data-selenium="mpn"]').text().trim() || $('[itemprop="mpn"]').text().trim() || null;
+
+    const model =
+        $('[data-selenium="model"]').text().trim() || $('[data-model]').attr('data-model') || null;
+
+    const desc =
+        $('[data-selenium="productOverview"]').text().trim() ||
+        $('.product-overview').text().trim() ||
+        $('[itemprop="description"]').text().trim() ||
+        $('#description').text().trim() ||
+        null;
+
+    const priceText =
+        $('[data-selenium="productPrice"]').first().text().trim() ||
+        $('.price__value').first().text().trim() ||
+        $('[itemprop="price"]').first().text().trim() ||
+        null;
+
+    const price = priceText ? Number(priceText.replace(/[^0-9.]/g, '')) || priceText : null;
+
+    const availability =
+        $('[data-selenium="availability"]').text().trim() ||
+        $('[itemprop="availability"]').text().trim() ||
+        $('.availability').text().trim() ||
+        null;
+
+    const ratingText =
+        $('[data-selenium="ratingValue"]').text().trim() ||
+        $('[itemprop="ratingValue"]').text().trim() ||
+        $('.rating-value').text().trim() ||
+        null;
+
+    const rating = ratingText ? Number(ratingText.replace(',', '.')) || ratingText : null;
+
+    const reviewCountText =
+        $('[data-selenium="reviewCount"]').text().trim() ||
+        $('[itemprop="reviewCount"]').text().trim() ||
+        $('.review-count').text().trim() ||
+        null;
+
+    const reviewCount = reviewCountText
+        ? Number(reviewCountText.replace(/[^0-9]/g, '')) || reviewCountText
+        : null;
+
+    const breadcrumbs = [];
+    $('[data-selenium="breadcrumb"] li a, nav[aria-label="breadcrumb"] a, .breadcrumbs a').each((_, el) => {
+        const txt = $(el).text().trim();
+        if (txt) breadcrumbs.push(txt);
+    });
+
+    const images = new Set();
+    $('img').each((_, el) => {
+        const src = $(el).attr('src') || $(el).attr('data-src') || $(el).attr('data-lazy') || '';
+        if (!src) return;
+        if (!/product|hero|zoom|_G\d+/.test(src)) return;
+        images.add(src);
+    });
+
+    return {
+        name: name || null,
+        brand: brand || null,
+        sku: sku || null,
+        mpn: mpn || null,
+        model: model || null,
+        description: desc || null,
+        price: price || null,
+        currency: null, // handle separately
+        availability: availability || null,
+        rating: rating || null,
+        reviewCount: reviewCount || null,
+        images: [...images],
+        breadcrumbs,
+    };
 };
 
+/**
+ * Merge two product objects, preferring fields from primary when present.
+ */
+const mergeProducts = (primary, secondary) => {
+    const result = { ...(secondary || {}), ...(primary || {}) };
+
+    if (primary && primary.images && primary.images.length) {
+        const set = new Set(primary.images.concat(secondary?.images || []));
+        result.images = [...set];
+    } else if (secondary && secondary.images && secondary.images.length) {
+        result.images = [...new Set(secondary.images)];
+    }
+
+    if (primary && primary.breadcrumbs && primary.breadcrumbs.length) {
+        result.breadcrumbs = primary.breadcrumbs;
+    } else if (secondary && secondary.breadcrumbs && secondary.breadcrumbs.length) {
+        result.breadcrumbs = secondary.breadcrumbs;
+    }
+
+    return result;
+};
+
+/**
+ * Decide whether a URL is a B&H product detail URL.
+ */
+const isProductDetailUrl = (url) => {
+    try {
+        const u = new URL(url);
+        return u.pathname.includes('/c/product/');
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * Find product links on a B&H listing/search page.
+ */
+const findProductLinks = ($, base) => {
+    const links = new Set();
+
+    const add = (href) => {
+        if (!href) return;
+        const abs = toAbs(href, base);
+        if (!abs) return;
+        // Basic filter to make sure it's a product page
+        if (abs.includes('/c/product/')) {
+            links.add(abs);
+        }
+    };
+
+    // hrefs containing /c/product/
+    $('a[href*="/c/product/"]').each((_, el) => add($(el).attr('href')));
+
+    // various data attributes used across B&H layouts
+    $('[data-product-url], [data-url]').each((_, el) => {
+        add($(el).attr('data-product-url') || $(el).attr('data-url'));
+    });
+
+    $('[data-selenium*="productLink"], [data-selenium*="miniProductPage"], [data-selenium*="productTitle"] a').each(
+        (_, el) => add($(el).attr('href')),
+    );
+
+    // Fallback for cards/tile containers
+    $('.product-tile a, .result-item a, .product-list a').each((_, el) => add($(el).attr('href')));
+
+    // Script-based fallback: some search pages render items via JSON in <script>
+    // Find JSON blobs that contain product URLs and extract them.
+    $('script').each((_, el) => {
+        const scriptText = $(el).html() || '';
+        if (!scriptText) return;
+
+        // Try to find absolute or relative product URL occurrences in the script text
+        const urlRegex = /(?:https?:)?\/\/www\.bhphotovideo\.com\/c\/product\/[\w\-\/%]+|\/c\/product\/[\w\-\/%]+/g;
+        const matches = scriptText.match(urlRegex);
+        if (matches && matches.length) {
+            matches.forEach((m) => {
+                // If URL lacks protocol, prepend origin
+                let candidate = m;
+                if (candidate.startsWith('//')) candidate = `https:${candidate}`;
+                if (!candidate.startsWith('http')) candidate = toAbs(candidate, base);
+                add(candidate);
+            });
+        }
+    });
+
+    return [...links];
+};
+
+/**
+ * Find next-page URL from pagination controls.
+ */
+const findNextPage = ($, currentUrl) => {
+    const selectors = [
+        'a[data-selenium="paginationNext"]',
+        'a[data-selenium="nextPage"]',
+        'a.pagination-next',
+        'a.pagination__next',
+        'a[aria-label="Next"]',
+        '.pagination a.next',
+        '.pagination a[rel="next"]',
+    ];
+
+    for (const selector of selectors) {
+        const href = $(selector).attr('href');
+        if (href) {
+            const abs = toAbs(href, currentUrl);
+            if (abs) return abs;
+        }
+    }
+
+    const relNext = $('link[rel="next"]').attr('href') || $('a[rel="next"]').attr('href');
+    if (relNext) return toAbs(relNext, currentUrl);
+
+    // Fallback: increment ?p= or ?page=
+    try {
+        const current = new URL(currentUrl);
+        const pageParam = current.searchParams.get('p') || current.searchParams.get('page') || '1';
+        const nextPage = Number(pageParam) + 1;
+        if (Number.isFinite(nextPage)) {
+            if (current.searchParams.has('p')) {
+                current.searchParams.set('p', String(nextPage));
+            } else {
+                current.searchParams.set('page', String(nextPage));
+            }
+            return current.toString();
+        }
+    } catch {
+        // ignore
+    }
+
+    // If no next link found but there are script-created results with paging info,
+    // try parsing `window.__` data or similar. Look for `data.total` patterns.
+    try {
+        const scripts = $('script')
+            .map((_, s) => $(s).html())
+            .get()
+            .join('\n');
+        const totalMatch = scripts.match(/"total"\s*:\s*([0-9]+)/);
+        if (totalMatch) {
+            const total = Number(totalMatch[1]);
+            // If total > 0 and we have a page param, increment it.
+            try {
+                const current = new URL(currentUrl);
+                const pageParam = current.searchParams.get('p') || current.searchParams.get('page') || '1';
+                const nextPage = Number(pageParam) + 1;
+                if (nextPage <= Math.ceil(total / 24)) {
+                    if (current.searchParams.has('p')) {
+                        current.searchParams.set('p', String(nextPage));
+                    } else {
+                        current.searchParams.set('page', String(nextPage));
+                    }
+                    return current.toString();
+                }
+            } catch (err) {
+                // ignore
+            }
+        }
+    } catch (e) {
+        // ignore
+    }
+
+    return null;
+};
+
+/**
+ * Try to parse a numeric price from text.
+ */
+const parsePriceFromText = (text) => {
+    if (!text) return null;
+    const cleaned = text.replace(/,/g, '');
+    const match = cleaned.match(/(\d+(\.\d{1,2})?)/);
+    if (!match) return null;
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? value : null;
+};
+
+/**
+ * Extract review count from text like "23 Reviews".
+ */
+const parseReviewCountFromText = (text) => {
+    if (!text) return null;
+    const match = text.replace(/,/g, '').match(/(\d+)/);
+    if (!match) return null;
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? value : null;
+};
+
+// ---------- Main actor ----------
+
 Actor.main(async () => {
-    const input = await Actor.getInput();
+    const input = (await Actor.getInput()) || {};
 
     const {
         searchTerm,
         category,
-        // URL inputs
         url,
         startUrl,
         startUrls,
-        // controls
         results_wanted,
         RESULTS_WANTED,
         max_pages,
@@ -408,110 +530,131 @@ Actor.main(async () => {
         maxConcurrency,
         collectDetails = true,
         dedupe = true,
-        // headers / cookies / proxy
         cookies,
         cookiesJson,
-        proxyConfig,
-        useApifyProxy = true,
-    } = input || {};
+        proxyConfig: proxyInput,
+    } = input;
 
-    const RESULTS_TARGET = Number(
-        RESULTS_WANTED || results_wanted || input?.resultsWanted || input?.results || 50,
-    );
-    const MAX_PAGES_LIMIT = Number(MAX_PAGES || max_pages || 20);
-    const MAX_CONCURRENCY = Math.max(
-        1,
-        Math.min(Number(maxConcurrency || input?.maxConcurrency || 3), 16),
-    );
+    const RESULTS_WANTED_VAL = clampInt(RESULTS_WANTED || results_wanted || 50, {
+        min: 1,
+        max: 1000,
+        defaultValue: 50,
+    });
 
-    if (
-        !searchTerm &&
-        !url &&
-        !startUrl &&
-        !startUrls &&
-        !input?.startUrls &&
-        !input?.url &&
-        !input?.startUrl
-    ) {
+    const MAX_PAGES_VAL = clampInt(MAX_PAGES || max_pages || 20, {
+        min: 1,
+        max: 100,
+        defaultValue: 20,
+    });
+
+    const MAX_CONCURRENCY_VAL = clampInt(maxConcurrency || 3, {
+        min: 1,
+        max: 16,
+        defaultValue: 3,
+    });
+
+    if (!searchTerm && !url && !startUrl && !startUrls && !input.startUrls) {
         throw new Error(
-            'You must provide either `searchTerm`, `url`, `startUrl`, or `startUrls` in the input!',
+            'You must provide either `searchTerm`, `url`, `startUrl`, or `startUrls` in the input.',
         );
     }
 
-    const cookieHeader = buildCookieHeader({ cookies, cookiesJson });
+    // Prepare cookies header from simple key-value or Apify cookiesJson
+    let cookieHeader = '';
+    if (cookies && typeof cookies === 'object' && !Array.isArray(cookies)) {
+        cookieHeader = Object.entries(cookies)
+            .filter(([, v]) => v !== undefined && v !== null)
+            .map(([k, v]) => `${k}=${v}`)
+            .join('; ');
+    } else if (typeof cookiesJson === 'string' && cookiesJson.trim()) {
+        const parsed = safeJsonParse(cookiesJson, []);
+        if (Array.isArray(parsed)) {
+            cookieHeader = parsed
+                .filter((c) => c && c.name && c.value !== undefined)
+                .map((c) => `${c.name}=${c.value}`)
+                .join('; ');
+        }
+    }
 
     const headerGenerator = new HeaderGenerator({
-        browsers: [
-            { name: 'chrome', minVersion: 90, maxVersion: 125 },
-            { name: 'firefox', minVersion: 90, maxVersion: 120 },
-        ],
+        browsers: ['chrome', 'firefox', 'edge'],
         devices: ['desktop'],
-        operatingSystems: ['windows', 'linux', 'macos'],
+        operatingSystems: ['windows', 'macos', 'linux'],
+        locales: [
+            'en-US',
+            'en-GB',
+            'en-CA',
+            'en-AU',
+            'en',
+        ],
     });
 
-    /** GLOBAL STATE **/
-    let saved = 0;
-    const dedupeSet = new Set(); // for URL-level dedupe, in addition to RequestQueue uniqueness
+    const proxyConf = await Actor.createProxyConfiguration({
+        ...(proxyInput || {}),
+        useApifyProxy: proxyInput?.useApifyProxy ?? true,
+    });
 
-    const requestQueue = await RequestQueue.open();
+    if (!proxyConf) {
+        throw new Error(
+            'Proxy configuration could not be created. Ensure you have access to Apify proxy or provide a valid proxyConfig.',
+        );
+    }
 
-    // Normalize start URLs
+    const requestQueue = await Actor.openRequestQueue();
+
+    // Build initial URLs
     const initialUrls = [];
 
     if (url) initialUrls.push(url);
     if (startUrl) initialUrls.push(startUrl);
     if (Array.isArray(startUrls)) initialUrls.push(...startUrls);
-    if (Array.isArray(input?.startUrls)) initialUrls.push(...input.startUrls);
-    if (input?.url && !url) initialUrls.push(input.url);
-    if (input?.startUrl && !startUrl) initialUrls.push(input.startUrl);
+    if (Array.isArray(input.startUrls)) initialUrls.push(...input.startUrls);
 
-    // If no explicit URLs, build from search term
     if (!initialUrls.length && searchTerm) {
         const searchUrl = buildSearchUrl(searchTerm, category);
         initialUrls.push(searchUrl);
+        log.info('Using keyword search URL', { searchUrl });
     }
 
     if (!initialUrls.length) {
-        throw new Error(
-            'No initial URLs could be derived from your input. Provide at least one of: searchTerm, url, startUrl, startUrls.',
-        );
+        throw new Error('You must provide either `searchTerm`, `url`, `startUrl`, or `startUrls` in the input.');
     }
 
-    // Enqueue initial requests
-    for (const u of initialUrls) {
-        if (!u) continue;
-        const clean = String(u).trim();
-        if (!clean) continue;
+    // Deduplicate initial URLs
+    const startRequests = [...new Set(initialUrls.filter(Boolean))].map((u) => ({
+        url: u,
+        userData: {
+            label: isProductDetailUrl(u) ? 'DETAIL' : 'LIST',
+            pageNo: 1,
+        },
+    }));
 
-        const isDetail = isProductDetailUrl(clean);
-        await requestQueue.addRequest({
-            url: clean,
-            uniqueKey: clean,
-            userData: {
-                label: isDetail ? 'DETAIL' : 'LIST',
-                pageNo: 1,
-                searchTerm: searchTerm || null,
-                category: category || null,
-                from: null,
-                nttTried: true, // initial URLs already use Ntt-style when built from searchTerm
-            },
-        });
+    // Add searchTerm metadata to LIST requests so we can fallback to alternative
+    // search endpoint when the initial search yields zero HTML-visible results.
+    for (const req of startRequests) {
+        if (req.userData.label === 'LIST' && searchTerm) {
+            req.userData.searchTerm = searchTerm;
+        }
     }
 
-    log.info('Starting crawler', {
-        RESULTS_TARGET,
-        MAX_PAGES_LIMIT,
-        MAX_CONCURRENCY,
-        collectDetails,
-        dedupe,
-        initialUrlsCount: initialUrls.length,
-        searchTerm: searchTerm || null,
-        category: category || null,
+    for (const req of startRequests) {
+        await requestQueue.addRequest(req);
+    }
+
+    log.info('Initial URLs prepared', {
+        count: startRequests.length,
+        urls: startRequests.map((r) => r.url),
     });
+
+    let saved = 0;
+    const seenProductUrls = new Set();
+
+    const crawlerLog = log.child({ crawler: 'B&H' });
 
     const crawler = new CheerioCrawler({
         requestQueue,
-        maxConcurrency: MAX_CONCURRENCY,
+        proxyConfiguration: proxyConf,
+        maxConcurrency: MAX_CONCURRENCY_VAL,
         maxRequestRetries: 3,
         useSessionPool: true,
         sessionPoolOptions: {
@@ -520,191 +663,212 @@ Actor.main(async () => {
                 maxUsageCount: 50,
             },
         },
-        proxyConfiguration: await Actor.createProxyConfiguration(
-            proxyConfig || (useApifyProxy ? { useApifyProxy: true } : { useApifyProxy: false }),
-        ),
 
         preNavigationHooks: [
-            async ({ request, session, proxyInfo }, gotoOptions) => {
+            async ({ request, session }, gotoOptions) => {
                 const headers = headerGenerator.getHeaders({
-                    webGLMetadata: true,
-                    connection: {
-                        httpVersion: '2',
-                    },
+                    operatingSystems: ['windows', 'macos', 'linux'],
+                    devices: ['desktop'],
+                    locales: ['en-US', 'en-GB', 'en'],
                 });
 
-                // Improve realism: referer from userData.from when present.
-                if (request.userData?.from) {
-                    headers.Referer = request.userData.from;
-                } else if (!headers.Referer) {
-                    headers.Referer = 'https://www.bhphotovideo.com/';
-                }
-
-                if (cookieHeader) {
-                    headers.Cookie = cookieHeader;
-                }
-
-                // Attach headers
-                gotoOptions.headers = {
+                const mergedHeaders = {
                     ...headers,
                     ...request.headers,
                 };
 
-                // Randomized delay per request for stealth.
-                const baseDelay = 1000 + Math.random() * 1500; // 1s–2.5s base
+                mergedHeaders['Accept'] =
+                    mergedHeaders['Accept'] ||
+                    'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8';
+                mergedHeaders['Accept-Language'] =
+                    mergedHeaders['Accept-Language'] || 'en-US,en;q=0.9';
+                mergedHeaders['Upgrade-Insecure-Requests'] = '1';
+
+                if (cookieHeader) {
+                    mergedHeaders.Cookie = cookieHeader;
+                }
+
+                gotoOptions.headers = mergedHeaders;
+
+                const baseDelay = 1000 + Math.random() * 1500;
                 let sessionFactor = 1;
                 if (session && session.id) {
-                    // simple heuristic: vary per-session delay based on hash-like last char
-                    const lastChar = session.id.charCodeAt(session.id.length - 1) || 0;
-                    sessionFactor = 0.8 + ((lastChar % 40) / 100); // 0.8 – 1.2
+                    const hash = Array.from(session.id).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+                    sessionFactor = 0.8 + ((hash % 40) / 100);
                 }
-                const finalDelay = baseDelay * sessionFactor;
-                await Actor.sleep(finalDelay);
 
-                log.debug('Navigating', {
+                const finalDelayMs = baseDelay * sessionFactor;
+                await Actor.sleep(finalDelayMs);
+
+                crawlerLog.debug('Navigating', {
                     url: request.url,
                     label: request.userData?.label,
                     sessionId: session?.id,
-                    proxyUrl: proxyInfo?.url,
+                    delayMs: Math.round(finalDelayMs),
                 });
             },
         ],
 
-        /**
-         * Detect block / challenge responses.
-         */
-        failedRequestHandler: async ({ request, error, session }) => {
-            log.error('Request failed too many times', { url: request.url, error: error?.message });
-            if (session) {
-                session.markBad();
-            }
-        },
+        postNavigationHooks: [
+            async ({ response, request, session }) => {
+                const status = response?.statusCode;
 
-        handlePageFunction: async ({ request, $, session, response }) => {
+                if (status === 403 || status === 429) {
+                    crawlerLog.warning('Possible block detected', {
+                        url: request.url,
+                        status,
+                    });
+                    if (session) {
+                        session.markBad();
+                    }
+                }
+            },
+        ],
+
+        handlePageFunction: async ({ request, $, response, session }) => {
             const { label, pageNo = 1 } = request.userData;
 
-            // Quick block / challenge detection
-            const status = response?.statusCode;
-            if (status === 403 || status === 429) {
-                log.warning('Potential blocking detected', {
-                    url: request.url,
-                    status,
-                });
-                if (session) {
-                    session.markBad();
-                }
-                throw new Error(`Blocked with status ${status}`);
-            }
-
             if (!$) {
-                log.warning('No Cheerio handle ($) available, skipping', { url: request.url });
+                crawlerLog.warning('No Cheerio handle present; skipping page', {
+                    url: request.url,
+                });
                 return;
             }
 
             const title = $('title').first().text().trim();
-            log.debug('Page loaded', { url: request.url, label, pageNo, title });
+            crawlerLog.debug('Page loaded', { url: request.url, label, pageNo, title });
 
             if (label === 'LIST') {
-                // Stop early if we already have enough.
-                if (saved >= RESULTS_TARGET) {
-                    log.info('Already reached RESULTS_TARGET, skipping LIST page', {
+                if (saved >= RESULTS_WANTED_VAL) {
+                    crawlerLog.info('RESULTS_WANTED reached, skipping further LIST pages', {
                         url: request.url,
                         saved,
-                        RESULTS_TARGET,
+                        RESULTS_WANTED: RESULTS_WANTED_VAL,
                     });
                     return;
                 }
 
                 const links = findProductLinks($, request.url);
-                log.info('LIST page product link extraction', {
-                    url: request.url,
-                    pageNo,
-                    linksFound: links.length,
-                    saved,
-                });
 
-                // If no links for page 1 + searchTerm, try an explicit fallback Ntt URL (just in case).
                 if (
                     pageNo === 1 &&
                     request.userData?.searchTerm &&
                     links.length === 0 &&
-                    !request.userData?.nttTried
+                    !request.userData?.nntTried
                 ) {
-                    const fallbackUrl = buildSearchFallbackUrl(
-                        request.userData.searchTerm,
-                        request.userData.category,
-                    );
-                    log.warning('No links found on page 1, enqueuing fallback Ntt search URL', {
-                        originalUrl: request.url,
-                        fallbackUrl,
+                    crawlerLog.info('Search page had few results; will try `Ntt` fallback', {
+                        searchTerm: request.userData.searchTerm,
+                        found: links.length,
                     });
-
-                    await requestQueue.addRequest({
-                        url: fallbackUrl,
-                        uniqueKey: `fallback-${fallbackUrl}`,
-                        userData: {
-                            ...request.userData,
-                            label: 'LIST',
-                            pageNo: 1,
-                            nttTried: true,
-                            from: request.url,
-                        },
+                    const nttUrl = buildSearchNttUrl(request.userData.searchTerm, category);
+                    await enqueueLinks({
+                        urls: [nttUrl],
+                        userData: { label: 'LIST', pageNo: 1, nntTried: true, searchTerm: request.userData.searchTerm },
                     });
+                    crawlerLog.info('Enqueued Ntt fallback search URL', { nttUrl });
 
-                    // Also log HTML preview for debugging
-                    const preview = $.root().text().slice(0, 400).replace(/\s+/g, ' ').trim();
-                    log.debug('LIST page no-results HTML preview', { url: request.url, preview });
-                    return;
+                    // Continue processing this page: don't return or block the flow
+                }
+                crawlerLog.info(`Found ${links.length} potential product links on LIST page ${pageNo}`, {
+                    sampleLinks: links.slice(0, 8),
+                });
+
+                if (!links.length) {
+                    const preview = $('body').text().slice(0, 400);
+                    crawlerLog.info(`List page preview (no links found): ${preview}`);
                 }
 
-                // Enqueue DETAIL requests
-                for (const productUrl of links) {
-                    if (saved >= RESULTS_TARGET) break;
+                if (collectDetails) {
+                    const remaining = Math.max(0, RESULTS_WANTED_VAL - saved);
+                    if (remaining > 0) {
+                        const normalizedLinks = [];
 
-                    if (dedupe) {
-                        if (dedupeSet.has(productUrl)) continue;
-                        dedupeSet.add(productUrl);
+                        for (const link of links) {
+                            const normalized = normalizeProductUrl(link);
+                            if (dedupe && seenProductUrls.has(normalized)) continue;
+                            seenProductUrls.add(normalized);
+                            normalizedLinks.push(normalized);
+                            if (normalizedLinks.length >= remaining) break;
+                        }
+
+                        if (normalizedLinks.length) {
+                            crawlerLog.info(`Enqueuing ${normalizedLinks.length} DETAIL pages`, {
+                                remaining,
+                                normalizedLinksSample: normalizedLinks.slice(0, 5),
+                            });
+
+                            for (const detailUrl of normalizedLinks) {
+                                await requestQueue.addRequest({
+                                    url: detailUrl,
+                                    userData: {
+                                        label: 'DETAIL',
+                                        from: request.url,
+                                        searchTerm: request.userData.searchTerm || null,
+                                        category: category || request.userData.category || null,
+                                    },
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    const remaining = Math.max(0, RESULTS_WANTED_VAL - saved);
+                    const unique = [];
+
+                    for (const link of links) {
+                        const normalized = normalizeProductUrl(link);
+                        if (dedupe && seenProductUrls.has(normalized)) continue;
+                        seenProductUrls.add(normalized);
+                        unique.push(normalized);
+                        if (unique.length >= remaining) break;
                     }
 
-                    await requestQueue.addRequest({
-                        url: productUrl,
-                        uniqueKey: productUrl,
-                        userData: {
-                            label: 'DETAIL',
+                    if (unique.length) {
+                        const now = new Date().toISOString();
+                        const items = unique.map((productUrl) => ({
+                            url: productUrl,
+                            fromUrl: request.url,
+                            category: category || request.userData.category || null,
                             searchTerm: request.userData.searchTerm || null,
-                            category: request.userData.category || null,
-                            from: request.url,
-                        },
-                    });
+                            scrapedAt: now,
+                        }));
+
+                        await Dataset.pushData(items);
+                        saved += items.length;
+                        crawlerLog.info(`Saved ${items.length} product URLs from LIST (collectDetails=false)`, {
+                            totalSaved: saved,
+                            RESULTS_WANTED: RESULTS_WANTED_VAL,
+                        });
+                    }
                 }
 
-                // Handle pagination
-                if (pageNo < MAX_PAGES_LIMIT && saved < RESULTS_TARGET) {
-                    const nextPageUrl = findNextPage($, request.url);
-                    if (nextPageUrl && nextPageUrl !== request.url) {
-                        log.info('Enqueuing next LIST page', {
+                if (saved < RESULTS_WANTED_VAL && pageNo < MAX_PAGES_VAL) {
+                    const nextUrl = findNextPage($, request.url);
+                    if (nextUrl && nextUrl !== request.url) {
+                        crawlerLog.info('Enqueuing next LIST page', {
                             from: request.url,
-                            nextPageUrl,
+                            nextUrl,
                             nextPage: pageNo + 1,
                         });
                         await requestQueue.addRequest({
-                            url: nextPageUrl,
-                            uniqueKey: `${nextPageUrl}`,
+                            url: nextUrl,
                             userData: {
-                                ...request.userData,
                                 label: 'LIST',
                                 pageNo: pageNo + 1,
-                                from: request.url,
+                                searchTerm: request.userData.searchTerm || null,
+                                category: category || request.userData.category || null,
                             },
                         });
                     } else {
-                        log.info('No next page found for LIST', { url: request.url, pageNo });
+                        crawlerLog.info('No next page found for LIST', {
+                            url: request.url,
+                            pageNo,
+                        });
                     }
-                } else if (pageNo >= MAX_PAGES_LIMIT) {
-                    log.info('Reached MAX_PAGES_LIMIT, not paginating further', {
+                } else if (pageNo >= MAX_PAGES_VAL) {
+                    crawlerLog.info('Reached MAX_PAGES limit on LIST', {
                         url: request.url,
                         pageNo,
-                        MAX_PAGES_LIMIT,
+                        MAX_PAGES: MAX_PAGES_VAL,
                     });
                 }
 
@@ -713,67 +877,102 @@ Actor.main(async () => {
 
             if (label === 'DETAIL') {
                 if (!collectDetails) {
-                    // Only save the URL in fast mode
-                    await Actor.pushData({
+                    const record = {
                         url: request.url,
-                        category: request.userData.category || null,
-                        searchTerm: request.userData.searchTerm || null,
                         fromUrl: request.userData.from || null,
+                        category: category || request.userData.category || null,
+                        searchTerm: request.userData.searchTerm || null,
                         scrapedAt: new Date().toISOString(),
-                    });
+                    };
+                    await Dataset.pushData(record);
                     saved += 1;
-                    log.info('Saved DETAIL URL only (collectDetails=false)', {
+                    crawlerLog.info('Saved DETAIL URL only (collectDetails=false)', {
                         url: request.url,
-                        saved,
-                        RESULTS_TARGET,
+                        totalSaved: saved,
+                        RESULTS_WANTED: RESULTS_WANTED_VAL,
                     });
                     return;
                 }
 
-                const product = extractProduct($, request.url, {
-                    searchTerm: request.userData.searchTerm,
-                    category: request.userData.category,
-                    from: request.userData.from,
-                });
+                const jsonLdBlocks = extractJsonLdBlocks($);
+                const jsonLdProduct = extractProductFromJsonLd(jsonLdBlocks);
+                const domProduct = extractProductFromDom($);
 
-                if (!product || !product.name) {
-                    const preview = $.root().text().slice(0, 400).replace(/\s+/g, ' ').trim();
-                    log.warning('Failed to extract product data, saving minimal record', {
+                const merged = mergeProducts(jsonLdProduct, domProduct);
+
+                if (!merged.name) {
+                    const preview = $('body').text().slice(0, 400);
+                    crawlerLog.warning('Failed to extract product name; saving minimal record', {
                         url: request.url,
                         preview,
                     });
-                    await Actor.pushData({
-                        url: request.url,
-                        error: 'EXTRACTION_FAILED',
-                        title: $('title').first().text().trim() || null,
-                        searchTerm: request.userData.searchTerm || null,
-                        category: request.userData.category || null,
-                        fromUrl: request.userData.from || null,
-                        scrapedAt: new Date().toISOString(),
-                    });
-                } else {
-                    await Actor.pushData(product);
-                    saved += 1;
-                    log.info('Saved product DETAIL', {
-                        url: request.url,
-                        name: product.name,
-                        saved,
-                        RESULTS_TARGET,
-                    });
                 }
+
+                if (!merged.currency) {
+                    merged.currency = detectCurrency($);
+                }
+
+                const now = new Date().toISOString();
+                const record = {
+                    url: request.url,
+                    fromUrl: request.userData.from || null,
+                    category: category || request.userData.category || null,
+                    searchTerm: request.userData.searchTerm || null,
+                    scrapedAt: now,
+                    ...merged,
+                };
+
+                await Dataset.pushData(record);
+                saved += 1;
+
+                crawlerLog.info('Saved product DETAIL', {
+                    url: request.url,
+                    name: merged.name,
+                    totalSaved: saved,
+                    RESULTS_WANTED: RESULTS_WANTED_VAL,
+                });
 
                 return;
             }
 
-            // If label is unknown, just log.
-            log.warning('Unknown label, skipping', { url: request.url, label });
+            crawlerLog.warning('Unknown request label; skipping page', {
+                url: request.url,
+                label,
+            });
+        },
+
+        failedRequestHandler: async ({ request, error, session }) => {
+            crawlerLog.error('Request failed too many times', {
+                url: request.url,
+                errorMessage: error?.message,
+            });
+
+            if (session) {
+                session.markBad();
+            }
+
+            await Dataset.pushData({
+                url: request.url,
+                failed: true,
+                errorMessage: error?.message || 'Unknown error',
+            });
         },
     });
 
+    const enqueueLinks = async ({ urls, userData }) => {
+        for (const url of urls) {
+            await requestQueue.addRequest({
+                url,
+                userData,
+            });
+        }
+    };
+
     await crawler.run();
 
-    log.info('Crawler finished', {
-        saved,
-        RESULTS_TARGET,
+    crawlerLog.info('Crawl finished', {
+        totalSaved: saved,
+        RESULTS_WANTED: RESULTS_WANTED_VAL,
+        MAX_PAGES: MAX_PAGES_VAL,
     });
 });
