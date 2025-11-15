@@ -157,6 +157,26 @@ const findProductLinks = ($, base) => {
     // Fallback for cards/tile containers
     $('.product-tile a, .result-item a, .product-list a').each((_, el) => add($(el).attr('href')));
 
+    // Script-based fallback: some search pages render items via JSON in <script>
+    // Find JSON blobs that contain product URLs and extract them.
+    $('script').each((_, el) => {
+        const scriptText = $(el).html() || '';
+        if (!scriptText) return;
+
+        // Try to find absolute or relative product URL occurrences in the script text
+        const urlRegex = /(?:https?:)?\/\/www\.bhphotovideo\.com\/c\/product\/[\w\-\/%]+|\/c\/product\/[\w\-\/%]+/g;
+        const matches = scriptText.match(urlRegex);
+        if (matches && matches.length) {
+            matches.forEach((m) => {
+                // If URL lacks protocol, prepend origin
+                let candidate = m;
+                if (candidate.startsWith('//')) candidate = `https:${candidate}`;
+                if (!candidate.startsWith('http')) candidate = toAbs(candidate, base);
+                add(candidate);
+            });
+        }
+    });
+
     return [...links];
 };
 
@@ -199,6 +219,37 @@ const findNextPage = ($, currentUrl) => {
             return current.toString();
         }
     } catch {
+        // ignore
+    }
+
+    // If no next link found but there are script-created results with paging info,
+    // try parsing `window.__` data or similar. Look for `data.total` patterns.
+    try {
+        const scripts = $('script')
+            .map((_, s) => $(s).html())
+            .get()
+            .join('\n');
+        const totalMatch = scripts.match(/"total"\s*:\s*([0-9]+)/);
+        if (totalMatch) {
+            const total = Number(totalMatch[1]);
+            // If total > 0 and we have a page param, increment it.
+            try {
+                const current = new URL(currentUrl);
+                const pageParam = current.searchParams.get('p') || current.searchParams.get('page') || '1';
+                const nextPage = Number(pageParam) + 1;
+                if (nextPage <= Math.ceil(total / 24)) {
+                    if (current.searchParams.has('p')) {
+                        current.searchParams.set('p', String(nextPage));
+                    } else {
+                        current.searchParams.set('page', String(nextPage));
+                    }
+                    return current.toString();
+                }
+            } catch (err) {
+                // ignore
+            }
+        }
+    } catch (e) {
         // ignore
     }
 
