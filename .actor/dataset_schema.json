@@ -1,6 +1,11 @@
 {
   "actorSpecification": 1,
-  "fields": {},
+  "fields": {
+    "description_html": {
+      "label": "Description (HTML)",
+      "format": "long-text"
+    }
+  },
   "views": {
     "overview": {
       "title": "Overview",
@@ -15,6 +20,7 @@
           "reviews",
           "featured_image",
           "description_text",
+          "description_html",
           "url"
         ]
       },
