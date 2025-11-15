@@ -31,6 +31,20 @@ const buildSearchUrl = (searchTerm, category) => {
     return url.toString();
 };
 
+// Some B&H search pages expect the `Ntt` query param. Use this as a conservative
+// fallback for keyword searches when the standard `q` param returns zero results
+// in static HTML.
+const buildSearchNttUrl = (searchTerm, category) => {
+    const base = 'https://www.bhphotovideo.com/c/search';
+    const url = new URL(base);
+    if (searchTerm) url.searchParams.set('Ntt', searchTerm.trim());
+    // Provide defaults that sometimes help the site render results server-side
+    url.searchParams.set('N', '0');
+    url.searchParams.set('InitialSearch', 'yes');
+    if (category) url.searchParams.set('N', category.trim());
+    return url.toString();
+};
+
 /**
  * Convert relative URL to absolute using base.
  */
@@ -523,6 +537,14 @@ Actor.main(async () => {
         },
     }));
 
+    // Add searchTerm metadata to LIST requests so we can fallback to alternative
+    // search endpoint when the initial 'q' search returns no product cards.
+    for (const r of startRequests) {
+        if (r.url && r.url.includes('/c/search') && searchTerm) {
+            r.userData.searchTerm = searchTerm;
+        }
+    }
+
     log.info('Starting URLs prepared', {
         count: startRequests.length,
         urls: startRequests.map((r) => r.url),
@@ -722,6 +744,27 @@ Actor.main(async () => {
                 });
 
                 const links = findProductLinks($, request.url);
+                // If this was a keyword search and we found very few links on page 1,
+                // suspect server-side rendering might be missing and try an alternative
+                // search endpoint that sometimes returns results server-side.
+                if (
+                    pageNo === 1 &&
+                    request.userData?.searchTerm &&
+                    links.length < 5 &&
+                    !request.userData?.nntTried
+                ) {
+                    crawlerLog.info('Search page had few results; will try `Ntt` fallback', {
+                        searchTerm: request.userData.searchTerm,
+                        found: links.length,
+                    });
+                    const nttUrl = buildSearchNttUrl(request.userData.searchTerm, category);
+                    await enqueueLinks({
+                        urls: [nttUrl],
+                        userData: { label: 'LIST', pageNo: 1, nntTried: true, searchTerm: request.userData.searchTerm },
+                    });
+                    crawlerLog.info('Enqueued Ntt fallback search URL', { nttUrl });
+                    // Continue processing this page: don't return or block the flow
+                }
                 crawlerLog.info(`Found ${links.length} potential product links on LIST page ${pageNo}`, {
                     sampleLinks: links.slice(0, 8),
                 });
@@ -856,7 +899,15 @@ Actor.main(async () => {
                     });
 
                     if (!product) {
-                        crawlerLog.warn(`No product data extracted from ${request.url}`);
+                        // Log hints for QA: does the page include JSON-LD or Open Graph tags?
+                        const jsonld = extractFromJsonLd($);
+                        const ogTitle = $('meta[property="og:title"]').attr('content') || null;
+                        const pagePreview = $('body').text().slice(0, 400);
+                        crawlerLog.warn(`No product data extracted from ${request.url}`, {
+                            jsonldExists: !!jsonld,
+                            ogTitle,
+                            preview: pagePreview,
+                        });
                         return;
                     }
 
