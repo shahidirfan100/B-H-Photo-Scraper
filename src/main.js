@@ -68,7 +68,14 @@ async function main() {
             }
             const u = new URL('https://www.bhphotovideo.com/c/search');
             if (term) {
-                u.searchParams.set('q', String(term).trim());
+                const trimmed = String(term).trim();
+                if (trimmed) {
+                    u.searchParams.set('q', trimmed);
+                    u.searchParams.set('Ntt', trimmed);
+                    u.searchParams.set('InitialSearch', 'yes');
+                    u.searchParams.set('sts', 'ma');
+                    u.searchParams.set('Ntk', 'All');
+                }
             }
             return u.href;
         };
