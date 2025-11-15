@@ -1,7 +1,7 @@
 // main.js
 import { Actor, log } from 'apify';
 import { CheerioCrawler, Dataset } from 'crawlee';
-import HeaderGenerator from 'header-generator';
+import { HeaderGenerator } from 'header-generator';
 import { JSDOM } from 'jsdom';
 
 // ---------- Helper utilities ----------
