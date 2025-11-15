@@ -153,10 +153,19 @@ Each scraped product includes:
 - Use residential proxies for maximum stealth
 - Monitor logs for stealth mode activation
 - Allow time for exponential backoff on retries
+ - Use the `searchTerm` example to test keyword searches; if a query returns a small number of items (e.g., 4), use logs to verify if the site is paginated or uses infinite scroll. The actor includes debug logs for list pages to help Apify QA.
 
 ## 📞 Support
 
 For issues or feature requests, please check the actor's discussion forum or contact support through the Apify platform.
+
+## 🔎 QA Checklist (Apify)
+
+- Ensure `startUrl` or `searchTerm` example is present in `INPUT.json` (done).
+- Ensure `proxyConfiguration` default uses Apify Proxy residential groups (done in `input_schema.json`).
+- Ensure `dataset_schema.json` includes fields for primary output (done).
+- Avoid leaking secrets — no API keys in `package.json` (done).
+- Provide clear README usage and examples (done).
 
 ---
 

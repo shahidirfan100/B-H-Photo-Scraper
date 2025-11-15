@@ -722,7 +722,9 @@ Actor.main(async () => {
                 });
 
                 const links = findProductLinks($, request.url);
-                crawlerLog.info(`Found ${links.length} potential product links on LIST page ${pageNo}`);
+                crawlerLog.info(`Found ${links.length} potential product links on LIST page ${pageNo}`, {
+                    sampleLinks: links.slice(0, 8),
+                });
 
                 if (!links.length) {
                     const preview = $('body').text().slice(0, 400);
@@ -762,6 +764,14 @@ Actor.main(async () => {
                             crawlerLog.info(
                                 `No new DETAIL links to enqueue from LIST page ${pageNo} (remaining=${remaining})`,
                             );
+
+                            // Offer additional debug info for cases when the LIST page contains only a few results
+                            // This helps debug keyword searches that return only a handful of items.
+                            // DO NOT change selectors here - just log what the page shows.
+                            const totalText = $('*[data-selenium="searchResultsMessage"], .search-results__count, .result-count')
+                                .text()
+                                .trim();
+                            crawlerLog.debug('List page total text (if available)', { totalText });
                         }
                     } else {
                         crawlerLog.info(`Target already reached (${saved}/${RESULTS_WANTED}), not enqueuing DETAIL pages`);
@@ -784,7 +794,22 @@ Actor.main(async () => {
                 }
 
                 if (saved < RESULTS_WANTED && pageNo < MAX_PAGES) {
-                    const nextPageUrl = findNextPage($, request.url);
+                    let nextPageUrl = findNextPage($, request.url);
+                    // Fallback for search pages where the 'Next' link may be rendered via JS.
+                    // If we don't find a next page but we're on the first page of a search, try constructing
+                    // a second page via query param `p=2` as a safe fallback.
+                    if (!nextPageUrl && request.url.includes('/c/search') && pageNo === 1) {
+                        try {
+                            const urlObj = new URL(request.url);
+                            // If p/page exists already findNextPage would have returned it; add page param
+                            if (!urlObj.searchParams.has('p') && !urlObj.searchParams.has('page')) {
+                                urlObj.searchParams.set('page', '2');
+                                nextPageUrl = urlObj.toString();
+                            }
+                        } catch (e) {
+                            // ignore
+                        }
+                    }
                     if (nextPageUrl) {
                         await enqueueLinks({
                             urls: [nextPageUrl],
