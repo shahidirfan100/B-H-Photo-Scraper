@@ -434,6 +434,7 @@ Actor.main(async () => {
         startUrl,
         startUrls,
         url,
+        category = '',
         proxyConfiguration: proxyInput,
         cookies,
         cookiesJson,
@@ -765,7 +766,7 @@ Actor.main(async () => {
                     const uniqueLinks = [...new Set(links.filter(Boolean))];
                     const toPush = uniqueLinks.slice(0, remaining).map((link) => ({
                         url: link,
-                        category: category || null,
+                            category: typeof category !== 'undefined' ? category : null,
                         _source: 'bhphotovideo.com',
                     }));
 
@@ -820,7 +821,7 @@ Actor.main(async () => {
                 try {
                     const product = extractProduct($, request.url, {
                         collectDetails,
-                        category: category || null,
+                        category: typeof category !== 'undefined' ? category : null,
                     });
 
                     if (!product) {
