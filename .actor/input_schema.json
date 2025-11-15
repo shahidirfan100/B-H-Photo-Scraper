@@ -15,20 +15,13 @@
     },
     "searchTerm": {
       "title": "Search Term (if not using Start URL)",
-      "type": "string",
-      "description": "Product search term, e.g., 'camera', 'lens', 'tripod'.",
-      "editor": "textfield",
-      "prefill": "camera"
-    },
-    "category": {
-      "title": "Category (optional)",
-      "type": "string",
-      "description": "Product category path, e.g., 'Digital-Cameras/ci/9811'.",
-      "editor": "textfield"
-    },
-    "collectDetails": {
-      "title": "Collect product details",
-      "type": "boolean",
+        "url": {
+          "title": "Product or Search URL",
+          "type": "string",
+          "description": "Direct URL of a product or category on B&H Photo. For product pages provide a URL like: https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html",
+          "editor": "textfield",
+          "prefill": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282"
+        },
       "description": "If enabled, scraper opens product detail pages for full description and images.",
       "editor": "checkbox",
       "default": true
@@ -60,6 +53,10 @@
       }
     }
   },
+  "anyOf": [
+    { "required": ["url"] },
+    { "required": ["startUrls"] }
+  ],
   "required": [],
   "additionalProperties": true
 }

@@ -28,14 +28,15 @@ Each scraped product includes:
 
 ## 🔧 Input Configuration
 
-### Basic Setup
+### Basic Setup (Direct URL only)
+
+This actor now accepts a direct product or category URL and will only run when you provide one of the URL fields. Keyword search (`searchTerm`) and category-only inputs have been removed to avoid client-side JS search issues and to be compatible with the Apify QA requirement for direct URLs.
 
 | Field | Type | Description | Example |
 |-------|------|-------------|---------|
-| `startUrl` | String | Direct URL to start scraping | `https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282` |
-| `searchTerm` | String | Keyword to search for | `camera` |
-| `category` | String | Category path | `Digital-Cameras/ci/9811` |
-| `collectDetails` | Boolean | Scrape individual product pages | `true` |
+| `url` | String | Direct product or category URL to start scraping. Provide a product URL for the most reliable results. Example: `https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html` |
+| `startUrls` | Array | Optional list of direct URLs if you want to scrape multiple pages at once | `['https://www.bhphotovideo.com/c/product/...']` |
+| `collectDetails` | Boolean | Scrape individual product pages for full details | `true` |
 | `results_wanted` | Integer | Max products to collect | `100` |
 | `max_pages` | Integer | Max pages to scrape | `20` |
 
@@ -154,6 +155,7 @@ Each scraped product includes:
 - Monitor logs for stealth mode activation
 - Allow time for exponential backoff on retries
  - Use the `searchTerm` example to test keyword searches; if a query returns a small number of items (e.g., 4), use logs to verify if the site is paginated or uses infinite scroll. The actor includes debug logs for list pages to help Apify QA.
+ - NOTE: `searchTerm` is no longer supported by the actor. Please provide a direct `url` (product or category) for scraping.
 
 ## 📞 Support
 
