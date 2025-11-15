@@ -555,7 +555,8 @@ Actor.main(async () => {
     const crawler = new CheerioCrawler({
         proxyConfiguration: proxyConf,
         maxConcurrency,
-        maxRequestRetries: 5,
+        // Raise retry attempts to recover from transient 403/429 blocks
+        maxRequestRetries: 8,
         requestHandlerTimeoutSecs: 60,
         retryOnBlocked: true,
         sessionPoolOptions: {
@@ -567,16 +568,48 @@ Actor.main(async () => {
             blockedStatusCodes: [403, 429],
         },
         preNavigationHooks: [
-            async ({ request }, gotOptions) => {
+            async ({ request, session }, gotOptions) => {
                 // Add realistic delays
                 const baseDelay = 400 + Math.random() * 800;
                 const readDelay = 200 + Math.random() * 400;
                 const latencyDelay = 100 + Math.random() * 300;
-                await new Promise((resolve) => setTimeout(resolve, baseDelay + readDelay + latencyDelay));
+                // If a session has previously been blocked, add an exponential backoff
+                const blockedCount = session?.userData?.blockedCount || 0;
+                const extraBackoff = blockedCount > 0 ? 750 * Math.min(6, blockedCount) : 0;
+                await new Promise((resolve) => setTimeout(resolve, baseDelay + readDelay + latencyDelay + extraBackoff));
 
                 const dynamicHeaders = headerGenerator.getHeaders({
                     // let the library randomize UA etc.
                 });
+
+                // Add standard request headers that B&H checks for
+                // Use a Referer for navigation context — this helps with anti-bot rules
+                const defaultReferer = 'https://www.bhphotovideo.com/';
+                const referer = request?.userData?.from || defaultReferer;
+
+                // Merge and normalize headers; prefer dynamicHeaders but ensure important headers exist
+                gotOptions.headers = {
+                    ...(gotOptions.headers || {}),
+                    ...dynamicHeaders,
+                    Referer: referer,
+                    Origin: 'https://www.bhphotovideo.com',
+                    'Accept':
+                        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+                    'Accept-Language': 'en-US,en;q=0.9',
+                    'Cache-Control': 'max-age=0',
+                    'Upgrade-Insecure-Requests': '1',
+                    'Sec-Fetch-Dest': 'document',
+                    'Sec-Fetch-Mode': 'navigate',
+                    'Sec-Fetch-Site': 'same-origin',
+                    'Sec-Fetch-User': '?1',
+                    Connection: 'keep-alive',
+                };
+
+                // Respect any client hints returned by header-generator if available
+                // header-generator sometimes uses lowercase header names; add the canonical forms
+                if (dynamicHeaders['sec-ch-ua']) gotOptions.headers['Sec-CH-UA'] = dynamicHeaders['sec-ch-ua'];
+                if (dynamicHeaders['sec-ch-ua-platform']) gotOptions.headers['Sec-CH-UA-Platform'] = dynamicHeaders['sec-ch-ua-platform'];
+                if (dynamicHeaders['sec-ch-ua-mobile']) gotOptions.headers['Sec-CH-UA-Mobile'] = dynamicHeaders['sec-ch-ua-mobile'];
 
                 gotOptions.headers = {
                     ...(gotOptions.headers || {}),
@@ -598,20 +631,78 @@ Actor.main(async () => {
                     gotOptions.headers.Cookie = cookieHeader;
                 }
 
-                log.debug('Prepared headers', { url: request.url });
+                log.debug('Prepared headers', {
+                    url: request.url,
+                    referer: gotOptions.headers.Referer,
+                    ua: gotOptions.headers['user-agent'] || gotOptions.headers['User-Agent'],
+                });
             },
         ],
-        failedRequestHandler: ({ request, error, log: crawlerLog }) => {
+        failedRequestHandler: async ({ request, error, log: crawlerLog, session }) => {
             crawlerLog.error(`Request ${request.url} failed too many times`, {
                 error: error?.message,
+                retryCount: request.retryCount,
+                // Expose some contextual info to debug 403s. Don't leak secrets.
+                sessionId: session?.id,
+                userData: request.userData,
             });
+
+            // If this looks like a block, give the system a short cooldown to rotate IPs
+            if (error?.message?.includes('Blocked') || error?.message?.includes('Challenge')) {
+                try {
+                    // Small sleep to allow proxy / session rotation
+                    await Actor.sleep(2_500 + Math.random() * 2_500);
+                } catch (e) {
+                    // ignore
+                }
+            }
         },
-        requestHandler: async ({ request, response, $, enqueueLinks, log: crawlerLog }) => {
+        requestHandler: async ({ request, response, $, enqueueLinks, log: crawlerLog, session }) => {
             const statusCode = response?.statusCode ?? 200;
 
             if (statusCode === 403 || statusCode === 429) {
                 crawlerLog.warning(`Blocked request ${request.url} (${statusCode})`);
+
+                // Mark session as bad so it's not re-used
+                // Track blocked count to help with smart backoff and session retirement
+                try {
+                    if (session) {
+                        session.userData = session.userData || {};
+                        session.userData.blockedCount = (session.userData.blockedCount || 0) + 1;
+
+                        // If this session keeps being blocked, retire it from pool
+                        if (session.userData.blockedCount > 2 && typeof session.markBad === 'function') {
+                            await session.markBad();
+                        }
+                    }
+                } catch (e) {
+                    crawlerLog.warning('Failed to mark session as bad', { error: e?.message });
+                }
+
+                // Throw to let retryOnBlocked handle the retry with a new session
                 throw new Error(`Blocked request ${request.url} (${statusCode})`);
+            }
+
+            // Also detect typical playback of anti-bot captcha or challenge inside HTML
+            const bodyText = $('body').text() || '';
+            const blockedSignatures = [
+                'Checking your browser',
+                'Just a moment...',
+                'Access Denied',
+                'cf-rocket-loader',
+                'Cloudflare',
+                'captcha',
+            ];
+
+            if (blockedSignatures.some((s) => bodyText.includes(s))) {
+                crawlerLog.warning(`Detected likely challenge page for ${request.url}`);
+                try {
+                    if (session && typeof session.markBad === 'function') await session.markBad();
+                } catch (e) {
+                    crawlerLog.error('Failed to mark session as bad after challenge detection', { error: e?.message });
+                }
+
+                throw new Error(`Challenge detected on ${request.url}`);
             }
 
             const label = request.userData?.label || 'LIST';
@@ -663,7 +754,7 @@ Actor.main(async () => {
                         if (normalizedLinks.length) {
                             await enqueueLinks({
                                 urls: normalizedLinks,
-                                userData: { label: 'DETAIL' },
+                                userData: { label: 'DETAIL', from: request.url },
                             });
 
                             crawlerLog.info(`Enqueued ${normalizedLinks.length} DETAIL pages from LIST page ${pageNo}`);
@@ -697,7 +788,7 @@ Actor.main(async () => {
                     if (nextPageUrl) {
                         await enqueueLinks({
                             urls: [nextPageUrl],
-                            userData: { label: 'LIST', pageNo: pageNo + 1 },
+                            userData: { label: 'LIST', pageNo: pageNo + 1, from: request.url },
                         });
                         crawlerLog.info(`Enqueued LIST page #${pageNo + 1}`, { url: nextPageUrl });
                     } else {
@@ -713,6 +804,12 @@ Actor.main(async () => {
             }
 
             if (label === 'DETAIL') {
+                // Mark session as healthy when DETAIL pages are successfully fetched
+                try {
+                    if (session && typeof session.markGood === 'function' && statusCode < 400) await session.markGood();
+                } catch (e) {
+                    crawlerLog.debug('Failed to mark session as good', { err: e?.message });
+                }
                 if (!collectDetails) {
                     crawlerLog.info(`Detail page visited while collectDetails=false, skipping: ${request.url}`);
                     return;
