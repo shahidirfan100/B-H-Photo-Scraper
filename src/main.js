@@ -267,8 +267,8 @@ const extractFromJsonLd = ($) => {
             const asArray = Array.isArray(parsed)
                 ? parsed
                 : parsed['@graph'] && Array.isArray(parsed['@graph'])
-                ? parsed['@graph']
-                : [parsed];
+                    ? parsed['@graph']
+                    : [parsed];
 
             for (const entry of asArray) {
                 if (!entry || typeof entry !== 'object') continue;
@@ -550,7 +550,7 @@ Actor.main(async () => {
         proxyConfiguration: proxyConf,
         maxConcurrency,
         // Raise retry attempts to recover from transient 403/429 blocks
-        maxRequestRetries: 8,
+        maxRequestRetries: 3,
         requestHandlerTimeoutSecs: 60,
         retryOnBlocked: true,
         sessionPoolOptions: {
@@ -766,7 +766,7 @@ Actor.main(async () => {
                     const uniqueLinks = [...new Set(links.filter(Boolean))];
                     const toPush = uniqueLinks.slice(0, remaining).map((link) => ({
                         url: link,
-                            category: typeof category !== 'undefined' ? category : null,
+                        category: typeof category !== 'undefined' ? category : null,
                         _source: 'bhphotovideo.com',
                     }));
 
