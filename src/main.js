@@ -1,8 +1,8 @@
-// main.js
+// main.js - Optimized for speed, stealth, and cost
 import { Actor, log } from 'apify';
 import { CheerioCrawler, Dataset } from 'crawlee';
 import { HeaderGenerator } from 'header-generator';
-import { JSDOM } from 'jsdom';
+import * as cheerio from 'cheerio';
 
 // ---------- Helper utilities ----------
 
@@ -15,20 +15,17 @@ const clampInt = (value, { min, max, defaultValue }) => {
     return clamped;
 };
 
-/**
- * Build the B&H search URL from keyword and optional category.
- * Adjust params here if you want more control.
- */
-const buildSearchUrl = (searchTerm, category) => {
-    const base = 'https://www.bhphotovideo.com/c/search';
-    const url = new URL(base);
-    if (searchTerm) url.searchParams.set('q', searchTerm.trim());
-    if (category) {
-        // If you know B&H category "N" values, you can plug them in here.
-        // For now, we just send category as a generic param to help filtering.
-        url.searchParams.set('N', category.trim());
-    }
-    return url.toString();
+// Static browser-like headers for stealth
+const STATIC_HEADERS = {
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Cache-Control': 'max-age=0',
+    'Upgrade-Insecure-Requests': '1',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'same-origin',
+    'Sec-Fetch-User': '?1',
+    Connection: 'keep-alive',
 };
 
 /**
@@ -371,9 +368,9 @@ const extractProduct = ($, url, opts) => {
     }
 
     if (!data.description_text && data.description_html) {
-        const dom = new JSDOM(`<div id="tmp">${data.description_html}</div>`);
-        const text = dom.window.document.getElementById('tmp')?.textContent || '';
-        data.description_text = text.trim() || null;
+        // Use Cheerio instead of JSDOM for faster, lighter text extraction
+        const $desc = cheerio.load(`<div>${data.description_html}</div>`);
+        data.description_text = $desc('div').text().trim() || null;
     }
 
     // Images fallback
@@ -549,87 +546,55 @@ Actor.main(async () => {
     const crawler = new CheerioCrawler({
         proxyConfiguration: proxyConf,
         maxConcurrency,
-        // Raise retry attempts to recover from transient 403/429 blocks
-        maxRequestRetries: 3,
-        requestHandlerTimeoutSecs: 60,
+        // Optimized retry settings for cost efficiency
+        maxRequestRetries: 2,
+        requestHandlerTimeoutSecs: 45,
         retryOnBlocked: true,
+        // Enable HTTP/2 for modern browser fingerprint
+        additionalMimeTypes: ['application/json'],
         sessionPoolOptions: {
-            maxPoolSize: 20,
+            maxPoolSize: 12,
             sessionOptions: {
-                maxUsageCount: 4,
-                maxAgeSecs: 180,
+                maxUsageCount: 8,  // Reuse healthy sessions longer
+                maxAgeSecs: 300,   // 5 min session lifetime
             },
-            blockedStatusCodes: [403, 429],
+            blockedStatusCodes: [403, 429, 503],
         },
         preNavigationHooks: [
             async ({ request, session }, gotOptions) => {
-                // Add realistic delays
-                const baseDelay = 400 + Math.random() * 800;
-                const readDelay = 200 + Math.random() * 400;
-                const latencyDelay = 100 + Math.random() * 300;
-                // If a session has previously been blocked, add an exponential backoff
+                // Optimized delays: 150-400ms base + jitter, only add backoff if blocked
+                const baseDelay = 150 + Math.random() * 250;
                 const blockedCount = session?.userData?.blockedCount || 0;
-                const extraBackoff = blockedCount > 0 ? 750 * Math.min(6, blockedCount) : 0;
-                await new Promise((resolve) => setTimeout(resolve, baseDelay + readDelay + latencyDelay + extraBackoff));
+                const jitter = Math.random() * 0.4 - 0.2; // ±20% jitter
+                const extraBackoff = blockedCount > 0 ? (500 * Math.min(4, blockedCount)) * (1 + jitter) : 0;
+                await new Promise((resolve) => setTimeout(resolve, baseDelay + extraBackoff));
 
-                const dynamicHeaders = headerGenerator.getHeaders({
-                    // let the library randomize UA etc.
-                });
+                // Generate dynamic browser headers
+                const dynamicHeaders = headerGenerator.getHeaders({});
+                const referer = request?.userData?.from || 'https://www.bhphotovideo.com/';
 
-                // Add standard request headers that B&H checks for
-                // Use a Referer for navigation context — this helps with anti-bot rules
-                const defaultReferer = 'https://www.bhphotovideo.com/';
-                const referer = request?.userData?.from || defaultReferer;
-
-                // Merge and normalize headers; prefer dynamicHeaders but ensure important headers exist
+                // Single consolidated header merge for stealth
                 gotOptions.headers = {
                     ...(gotOptions.headers || {}),
                     ...dynamicHeaders,
+                    ...STATIC_HEADERS,
                     Referer: referer,
                     Origin: 'https://www.bhphotovideo.com',
-                    'Accept':
-                        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-                    'Accept-Language': 'en-US,en;q=0.9',
-                    'Cache-Control': 'max-age=0',
-                    'Upgrade-Insecure-Requests': '1',
-                    'Sec-Fetch-Dest': 'document',
-                    'Sec-Fetch-Mode': 'navigate',
-                    'Sec-Fetch-Site': 'same-origin',
-                    'Sec-Fetch-User': '?1',
-                    Connection: 'keep-alive',
                 };
 
-                // Respect any client hints returned by header-generator if available
-                // header-generator sometimes uses lowercase header names; add the canonical forms
+                // Copy client hints with canonical casing
                 if (dynamicHeaders['sec-ch-ua']) gotOptions.headers['Sec-CH-UA'] = dynamicHeaders['sec-ch-ua'];
                 if (dynamicHeaders['sec-ch-ua-platform']) gotOptions.headers['Sec-CH-UA-Platform'] = dynamicHeaders['sec-ch-ua-platform'];
                 if (dynamicHeaders['sec-ch-ua-mobile']) gotOptions.headers['Sec-CH-UA-Mobile'] = dynamicHeaders['sec-ch-ua-mobile'];
 
-                gotOptions.headers = {
-                    ...(gotOptions.headers || {}),
-                    ...dynamicHeaders,
-                    Accept:
-                        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-                    'Accept-Language': 'en-US,en;q=0.9',
-                    'Cache-Control': 'max-age=0',
-                    'Upgrade-Insecure-Requests': '1',
-                    'Sec-Fetch-Dest': 'document',
-                    'Sec-Fetch-Mode': 'navigate',
-                    'Sec-Fetch-Site': 'same-origin',
-                    'Sec-Fetch-User': '?1',
-                    Connection: 'keep-alive',
-                };
+                // Enable HTTP/2 for modern fingerprint
+                gotOptions.http2 = true;
+                gotOptions.https = { rejectUnauthorized: true };
 
                 const cookieHeader = buildCookieHeader(cookies, cookiesJson);
                 if (cookieHeader) {
                     gotOptions.headers.Cookie = cookieHeader;
                 }
-
-                log.debug('Prepared headers', {
-                    url: request.url,
-                    referer: gotOptions.headers.Referer,
-                    ua: gotOptions.headers['user-agent'] || gotOptions.headers['User-Agent'],
-                });
             },
         ],
         failedRequestHandler: async ({ request, error, log: crawlerLog, session }) => {
@@ -677,18 +642,28 @@ Actor.main(async () => {
                 throw new Error(`Blocked request ${request.url} (${statusCode})`);
             }
 
-            // Also detect typical playback of anti-bot captcha or challenge inside HTML
+            // Detect anti-bot challenges in HTML (improved signatures)
             const bodyText = $('body').text() || '';
+            const htmlContent = $.html() || '';
             const blockedSignatures = [
                 'Checking your browser',
                 'Just a moment...',
                 'Access Denied',
-                'cf-rocket-loader',
-                'Cloudflare',
+                'Cloudflare',   // Cloudflare challenge
+                'PerimeterX',   // PerimeterX bot detection
+                'Distil',       // Distil Networks
+                'DataDome',     // DataDome protection
+                'px-captcha',   // PerimeterX captcha
+            ];
+            const htmlBlockSignatures = [
                 'captcha',
+                '_px_block',    // PerimeterX block page
             ];
 
-            if (blockedSignatures.some((s) => bodyText.includes(s))) {
+            const isBlocked = blockedSignatures.some((s) => bodyText.includes(s)) ||
+                htmlBlockSignatures.some((s) => htmlContent.includes(s));
+
+            if (isBlocked) {
                 crawlerLog.warning(`Detected likely challenge page for ${request.url}`);
                 try {
                     if (session && typeof session.markBad === 'function') await session.markBad();

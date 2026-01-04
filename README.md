@@ -80,14 +80,15 @@ This actor now accepts a direct product or category URL and will only run when y
 }
 ```
 
-### Search for Lenses
+### Scrape Multiple Products
 
 ```json
 {
-  "searchTerm": "lens",
-  "category": "Lenses/ci/9812",
-  "results_wanted": 100,
-  "max_pages": 10
+  "startUrls": [
+    "https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html",
+    "https://www.bhphotovideo.com/c/product/1693821-REG/sony_ilce7rm5_b_alpha_a7r_v_mirrorless.html"
+  ],
+  "collectDetails": true
 }
 ```
 
@@ -152,10 +153,9 @@ This actor now accepts a direct product or category URL and will only run when y
 
 - Start with small result sets for testing
 - Use residential proxies for maximum stealth
-- Monitor logs for stealth mode activation
+- Monitor logs for challenge detection
 - Allow time for exponential backoff on retries
- - Use the `searchTerm` example to test keyword searches; if a query returns a small number of items (e.g., 4), use logs to verify if the site is paginated or uses infinite scroll. The actor includes debug logs for list pages to help Apify QA.
- - NOTE: `searchTerm` is no longer supported by the actor. Please provide a direct `url` (product or category) for scraping.
+- Provide direct URLs (product or category) for best results
 
 ## 📞 Support
 
@@ -163,11 +163,11 @@ For issues or feature requests, please check the actor's discussion forum or con
 
 ## 🔎 QA Checklist (Apify)
 
-- Ensure `startUrl` or `searchTerm` example is present in `INPUT.json` (done).
-- Ensure `proxyConfiguration` default uses Apify Proxy residential groups (done in `input_schema.json`).
-- Ensure `dataset_schema.json` includes fields for primary output (done).
-- Avoid leaking secrets — no API keys in `package.json` (done).
-- Provide clear README usage and examples (done).
+- ✅ `url` example present in `INPUT.json`
+- ✅ `proxyConfiguration` default uses residential proxies
+- ✅ `dataset_schema.json` includes output fields
+- ✅ No API keys in code
+- ✅ Clear README with usage examples
 
 ---
 
