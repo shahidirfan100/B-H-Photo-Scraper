@@ -684,24 +684,15 @@ Actor.main(async () => {
 
             if (label === 'LIST') {
                 if (saved >= RESULTS_WANTED) {
-                    crawlerLog.info(
-                        `Skipping list page because target reached (saved=${saved}, wanted=${RESULTS_WANTED})`,
-                    );
-                    return;
+                    return; // Target reached, skip silently
                 }
 
-                crawlerLog.info(`Processing LIST page #${pageNo}`, {
-                    url: request.url,
-                    statusCode,
-                });
+                // Only log first page to reduce verbosity
+                if (pageNo === 1) {
+                    crawlerLog.info(`Starting scrape`, { url: request.url });
+                }
 
                 const links = findProductLinks($, request.url);
-                crawlerLog.info(`Found ${links.length} potential product links on LIST page ${pageNo}`);
-
-                if (!links.length) {
-                    const preview = $('body').text().slice(0, 400);
-                    crawlerLog.info(`List page preview (no links found): ${preview}`);
-                }
 
                 if (collectDetails) {
                     const remaining = Math.max(0, RESULTS_WANTED - saved);
@@ -730,15 +721,7 @@ Actor.main(async () => {
                                 urls: normalizedLinks,
                                 userData: { label: 'DETAIL', from: request.url },
                             });
-
-                            crawlerLog.info(`Enqueued ${normalizedLinks.length} DETAIL pages from LIST page ${pageNo}`);
-                        } else {
-                            crawlerLog.info(
-                                `No new DETAIL links to enqueue from LIST page ${pageNo} (remaining=${remaining})`,
-                            );
                         }
-                    } else {
-                        crawlerLog.info(`Target already reached (${saved}/${RESULTS_WANTED}), not enqueuing DETAIL pages`);
                     }
                 } else {
                     // Simple mode: just push URLs
@@ -753,7 +736,10 @@ Actor.main(async () => {
                     if (toPush.length) {
                         await Dataset.pushData(toPush);
                         saved += toPush.length;
-                        crawlerLog.info(`Saved ${toPush.length} URLs (saved=${saved}/${RESULTS_WANTED})`);
+                        // Log progress every 5 items
+                        if (saved % 5 === 0 || saved >= RESULTS_WANTED) {
+                            crawlerLog.info(`Progress: ${saved}/${RESULTS_WANTED} products saved`);
+                        }
                     }
                 }
 
@@ -764,14 +750,7 @@ Actor.main(async () => {
                             urls: [nextPageUrl],
                             userData: { label: 'LIST', pageNo: pageNo + 1, from: request.url },
                         });
-                        crawlerLog.info(`Enqueued LIST page #${pageNo + 1}`, { url: nextPageUrl });
-                    } else {
-                        crawlerLog.info(`No next page found from LIST page ${pageNo}`);
                     }
-                } else {
-                    crawlerLog.info(
-                        `Stopping pagination (saved=${saved}, page=${pageNo}, MAX_PAGES=${MAX_PAGES}) from LIST`,
-                    );
                 }
 
                 return;
@@ -782,21 +761,11 @@ Actor.main(async () => {
                 try {
                     if (session && typeof session.markGood === 'function' && statusCode < 400) await session.markGood();
                 } catch (e) {
-                    crawlerLog.debug('Failed to mark session as good', { err: e?.message });
+                    // Silently ignore
                 }
-                if (!collectDetails) {
-                    crawlerLog.info(`Detail page visited while collectDetails=false, skipping: ${request.url}`);
-                    return;
+                if (!collectDetails || saved >= RESULTS_WANTED) {
+                    return; // Skip silently
                 }
-
-                if (saved >= RESULTS_WANTED) {
-                    crawlerLog.info(
-                        `Skipping DETAIL page because target reached (saved=${saved}, wanted=${RESULTS_WANTED})`,
-                    );
-                    return;
-                }
-
-                crawlerLog.info(`Processing DETAIL page`, { url: request.url, statusCode });
 
                 try {
                     const product = extractProduct($, request.url, {
@@ -805,17 +774,16 @@ Actor.main(async () => {
                     });
 
                     if (!product) {
-                        crawlerLog.warn(`No product data extracted from ${request.url}`);
-                        return;
+                        return; // Skip silently if no data
                     }
 
                     await Dataset.pushData(product);
                     saved += 1;
 
-                    crawlerLog.info(`Saved product ${saved}/${RESULTS_WANTED}`, {
-                        url: request.url,
-                        name: product.name || null,
-                    });
+                    // Log progress every 5 products or when target is reached
+                    if (saved % 5 === 0 || saved >= RESULTS_WANTED) {
+                        crawlerLog.info(`Progress: ${saved}/${RESULTS_WANTED} products saved`);
+                    }
                 } catch (err) {
                     crawlerLog.error(`Failed to parse DETAIL page ${request.url}`, {
                         error: err?.message,
