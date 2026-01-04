@@ -546,8 +546,8 @@ Actor.main(async () => {
     const crawler = new CheerioCrawler({
         proxyConfiguration: proxyConf,
         maxConcurrency,
-        // Optimized retry settings for cost efficiency
-        maxRequestRetries: 2,
+        // 3 retries to handle transient proxy errors (595 ECONNRESET)
+        maxRequestRetries: 3,
         requestHandlerTimeoutSecs: 45,
         retryOnBlocked: true,
         // Enable HTTP/2 for modern browser fingerprint
@@ -562,8 +562,8 @@ Actor.main(async () => {
         },
         preNavigationHooks: [
             async ({ request, session }, gotOptions) => {
-                // Optimized delays: 150-400ms base + jitter, only add backoff if blocked
-                const baseDelay = 150 + Math.random() * 250;
+                // Balanced delays: 250-550ms base + jitter (faster than original 700-1500ms)
+                const baseDelay = 250 + Math.random() * 300;
                 const blockedCount = session?.userData?.blockedCount || 0;
                 const jitter = Math.random() * 0.4 - 0.2; // ±20% jitter
                 const extraBackoff = blockedCount > 0 ? (500 * Math.min(4, blockedCount)) * (1 + jitter) : 0;
@@ -642,29 +642,34 @@ Actor.main(async () => {
                 throw new Error(`Blocked request ${request.url} (${statusCode})`);
             }
 
-            // Detect anti-bot challenges in HTML (improved signatures)
+            // Detect anti-bot challenges - only trigger on actual block pages
+            // Check for clear blocking indicators in visible body text only
             const bodyText = $('body').text() || '';
-            const htmlContent = $.html() || '';
-            const blockedSignatures = [
-                'Checking your browser',
-                'Just a moment...',
-                'Access Denied',
-                'Cloudflare',   // Cloudflare challenge
-                'PerimeterX',   // PerimeterX bot detection
-                'Distil',       // Distil Networks
-                'DataDome',     // DataDome protection
-                'px-captcha',   // PerimeterX captcha
-            ];
-            const htmlBlockSignatures = [
-                'captcha',
-                '_px_block',    // PerimeterX block page
+            const pageTitle = $('title').text().toLowerCase() || '';
+
+            // These phrases only appear on actual challenge/block pages, not normal product pages
+            const definiteBlockSignatures = [
+                'Checking your browser before accessing',
+                'Please wait while we verify',
+                'Access to this page has been denied',
+                'You have been blocked',
+                'Please complete the security check',
+                'Enable JavaScript and cookies to continue',
             ];
 
-            const isBlocked = blockedSignatures.some((s) => bodyText.includes(s)) ||
-                htmlBlockSignatures.some((s) => htmlContent.includes(s));
+            // Check page title for block indicators
+            const titleBlockSignatures = ['access denied', 'blocked', 'security check', 'captcha'];
+
+            // Only consider it blocked if we find definite signatures
+            // AND the page doesn't have product content (to avoid false positives)
+            const hasProductContent = $('[data-selenium*="product"], .product-tile, a[href*="/c/product/"]').length > 0;
+            const hasDefiniteBlock = definiteBlockSignatures.some((s) => bodyText.includes(s));
+            const hasTitleBlock = titleBlockSignatures.some((s) => pageTitle.includes(s));
+
+            const isBlocked = !hasProductContent && (hasDefiniteBlock || hasTitleBlock);
 
             if (isBlocked) {
-                crawlerLog.warning(`Detected likely challenge page for ${request.url}`);
+                crawlerLog.warning(`Detected challenge page for ${request.url}`, { pageTitle });
                 try {
                     if (session && typeof session.markBad === 'function') await session.markBad();
                 } catch (e) {
