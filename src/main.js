@@ -49,7 +49,11 @@ const buildNextPageUrl = (currentUrl, nextPage) => {
     if (!currentUrl || !nextPage) return null;
     try {
         const u = new URL(currentUrl);
-        u.searchParams.set('pn', String(nextPage));
+        // B&H pagination uses path segment: /pn/{page}
+        u.searchParams.delete('pn');
+        let path = u.pathname.replace(/\/pn\/\d+\/?$/i, '');
+        if (path.endsWith('/')) path = path.slice(0, -1);
+        u.pathname = `${path}/pn/${nextPage}`;
         return u.toString();
     } catch {
         return null;
