@@ -68,6 +68,92 @@ const buildNextPageUrl = (currentUrl, nextPage) => {
     }
 };
 
+const normalizeImageUrl = (src, baseUrl) => {
+    if (!src || typeof src !== 'string') return null;
+    const httpIdx = src.indexOf('http');
+    if (httpIdx >= 0) return src.slice(httpIdx);
+    return toAbs(src, baseUrl);
+};
+
+const parsePriceParts = (whole, fraction) => {
+    const w = (whole || '').replace(/[^\d]/g, '');
+    const f = (fraction || '').replace(/[^\d]/g, '');
+    if (!w) return null;
+    const composed = f ? `${w}.${f.padEnd(2, '0').slice(0, 2)}` : w;
+    const num = Number(composed);
+    return Number.isFinite(num) ? num : null;
+};
+
+const parseBhIdFromSkuInfo = (text) => {
+    if (!text) return null;
+    const match = String(text).match(/BH\\s*#\\s*([A-Z0-9]+)/i);
+    return match ? match[1].toUpperCase() : null;
+};
+
+const parseSkuFromUrl = (url) => {
+    if (!url) return null;
+    const match = String(url).match(/\/c\/product\/(\d+)-/i);
+    return match ? Number(match[1]) : null;
+};
+
+const extractListingItemsFromDom = ($, baseUrl) => {
+    const cards = $('[data-selenium="miniProductPage"]').length
+        ? $('[data-selenium="miniProductPage"]')
+        : $('[data-selenium="miniProductPageProduct"]');
+
+    const items = [];
+    const seen = new Set();
+
+    cards.each((_, el) => {
+        const card = $(el);
+
+        const name = pickString(
+            card.find('[data-selenium="miniProductPageProductName"]').first().text(),
+            card.find('h3').first().text(),
+        );
+
+        const href = card.find('[data-selenium="miniProductPageProductNameLink"]').attr('href')
+            || card.find('[data-selenium="miniProductPageProductImgLink"]').attr('href')
+            || card.find('a[href*="/c/product/"]').first().attr('href');
+
+        const url = toAbs(href, baseUrl);
+        if (!url || seen.has(url)) return;
+        seen.add(url);
+
+        const imgSrc = card.find('[data-selenium="miniProductPageImg"]').attr('src')
+            || card.find('[data-selenium="miniProductPageImg"]').attr('data-src')
+            || card.find('img').first().attr('src')
+            || card.find('img').first().attr('data-src');
+
+        const featured_image = normalizeImageUrl(imgSrc, baseUrl);
+
+        const priceWhole = card.find('[data-selenium="uppedDecimalPriceFirst"]').first().text();
+        const priceFrac = card.find('[data-selenium="uppedDecimalPriceSecond"]').first().text();
+        const price = parsePriceParts(priceWhole, priceFrac);
+
+        const skuInfo = card.find('[data-selenium="miniProductPageProductSkuInfo"]').text();
+
+        items.push({
+            name: name || null,
+            brand: inferBrandFromName(name),
+            price,
+            currency: 'USD',
+            category: extractCategoryFromUrl(baseUrl),
+            in_stock: null,
+            reviews: null,
+            featured_image,
+            images: featured_image ? [featured_image] : [],
+            description_text: name || null,
+            url,
+            sku: parseSkuFromUrl(url),
+            bhId: parseBhIdFromSkuInfo(skuInfo),
+            _source: 'bhphotovideo.com',
+        });
+    });
+
+    return items;
+};
+
 const pickString = (...values) => {
     for (const v of values) {
         if (typeof v === 'string') {
@@ -417,8 +503,35 @@ Actor.main(async () => {
                     throw new Error('Blocked by anti-bot protection');
                 }
                 const $ = cheerio.load(html);
-                const links = findProductLinks($, request.url);
-                log.debug(`DOM Fallback: Found ${links.length} product links but no preloaded data.`);
+                const domItems = extractListingItemsFromDom($, request.url);
+                log.debug(`DOM Fallback: Extracted ${domItems.length} items.`);
+
+                const toPush = [];
+                for (const product of domItems) {
+                    if (saved >= RESULTS_WANTED) break;
+                    if (product?.name) {
+                        toPush.push(product);
+                        saved++;
+                    }
+                }
+
+                if (toPush.length > 0) {
+                    await Dataset.pushData(toPush);
+                    log.info(`Saved ${toPush.length} products. Total saved: ${saved}/${RESULTS_WANTED}`);
+                }
+
+                // Pagination fallback: advance by /pn/{page}
+                if (saved < RESULTS_WANTED && pageNo < MAX_PAGES && domItems.length > 0) {
+                    const nextPageNo = pageNo + 1;
+                    const nextUrl = buildNextPageUrl(request.url, nextPageNo);
+                    if (nextUrl) {
+                        log.info(`Queueing next page ${nextPageNo}`);
+                        await crawler.addRequests([{
+                            url: nextUrl,
+                            userData: { label: 'LIST', pageNo: nextPageNo },
+                        }]);
+                    }
+                }
                 return;
             }
 
