@@ -8,7 +8,7 @@ Extract comprehensive product data from B&H Photo, the world's largest photograp
 - **Stock & Review Information** — Real-time availability and customer feedback data
 - **Flexible URL Input** — Start from product pages or category listings
 - **Automatic Pagination** — Handles multiple pages seamlessly
-- **Detail Page Scraping** — Optional deep scraping for full product information
+- **Listing-Only Extraction** — Fast data capture directly from listing pages
 - **Reliable Data Collection** — Built-in error handling and retry mechanisms
 
 ## Use Cases
@@ -36,7 +36,6 @@ Study customer feedback and ratings across product categories. Identify quality 
 |-----------|------|----------|---------|-------------|
 | `startUrls` | Array | No | — | List of B&H Photo URLs to start scraping from |
 | `url` | String | No | — | Direct product or category URL to scrape |
-| `collectDetails` | Boolean | No | `true` | Whether to scrape individual product pages for full details |
 | `results_wanted` | Integer | No | `20` | Maximum number of products to collect |
 | `max_pages` | Integer | No | `3` | Maximum number of pages to visit |
 | `proxyConfiguration` | Object | No | Residential proxy | Proxy settings for reliable scraping |
@@ -75,8 +74,7 @@ Extract products from a digital cameras category:
 ```json
 {
     "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811",
-    "results_wanted": 50,
-    "collectDetails": true
+    "results_wanted": 50
 }
 ```
 
@@ -89,8 +87,7 @@ Scrape specific products by providing direct URLs:
     "startUrls": [
         "https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html",
         "https://www.bhphotovideo.com/c/product/1693821-REG/sony_ilce7rm5_b_alpha_a7r_v_mirrorless.html"
-    ],
-    "collectDetails": true
+    ]
 }
 ```
 
@@ -105,8 +102,7 @@ Gather extensive product data across multiple categories:
         "https://www.bhphotovideo.com/c/buy/Lenses/ci/9812"
     ],
     "results_wanted": 200,
-    "max_pages": 10,
-    "collectDetails": false
+    "max_pages": 10
 }
 ```
 
@@ -188,9 +184,6 @@ Yes, provide multiple URLs in the `startUrls` array to scrape different categori
 
 ### What if some products are out of stock?
 Out of stock products are still included in results with `in_stock: false` for complete catalog tracking.
-
-### Do I need to enable detail scraping?
-Enable `collectDetails` for complete descriptions and image galleries. Disable for faster collection of basic product information.
 
 ### How current is the data?
 Data is scraped in real-time, providing current prices, stock status, and the latest product information.

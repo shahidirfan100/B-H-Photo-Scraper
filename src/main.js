@@ -45,6 +45,17 @@ const normalizeProductUrl = (rawUrl) => {
     }
 };
 
+const buildNextPageUrl = (currentUrl, nextPage) => {
+    if (!currentUrl || !nextPage) return null;
+    try {
+        const u = new URL(currentUrl);
+        u.searchParams.set('pn', String(nextPage));
+        return u.toString();
+    } catch {
+        return null;
+    }
+};
+
 const pickString = (...values) => {
     for (const v of values) {
         if (typeof v === 'string') {
@@ -245,7 +256,7 @@ Actor.main(async () => {
     log.info('Actor started ✅ (Robust Playwright Firefox)');
 
     const input = (await Actor.getInput()) || {};
-    log.info('Input received', {
+    log.debug('Input received', {
         url: !!input.url,
         startUrls: Array.isArray(input.startUrls) ? input.startUrls.length : 0
     });
@@ -255,7 +266,6 @@ Actor.main(async () => {
         url: singleUrl,
         results_wanted = 100,
         max_pages = 50,
-        collectDetails = true,
         proxyConfiguration: proxyInput,
     } = input;
 
@@ -312,16 +322,16 @@ Actor.main(async () => {
             }
 
             const { label = 'LIST', pageNo = 1 } = request.userData || {};
-            log.info(`Processing ${label}: ${request.url} (Page ${pageNo})`);
+            log.debug(`Processing ${label}: ${request.url} (Page ${pageNo})`);
 
             if (saved >= RESULTS_WANTED) {
-                log.info('Results wanted reached, skipping request.');
+                log.debug('Results wanted reached, skipping request.');
                 return;
             }
 
             // Human-like delay
             const delay = Math.floor(Math.random() * 2000) + 1000;
-            log.info(`Sleeping for ${delay}ms before processing`);
+            log.debug(`Sleeping for ${delay}ms before processing`);
             await new Promise(r => setTimeout(r, delay));
 
             try {
@@ -350,14 +360,18 @@ Actor.main(async () => {
                 const html = await page.content().catch(() => '');
                 const $ = cheerio.load(html);
                 const links = findProductLinks($, request.url);
-                log.info(`DOM Fallback: Found ${links.length} product links but no preloaded data.`);
+                log.debug(`DOM Fallback: Found ${links.length} product links but no preloaded data.`);
                 return;
             }
 
             const listingData = preloadedData.ListingStore.response.data || {};
             const items = listingData.items || [];
             const listingCategory = extractCategoryName(listingData, request.url);
-            log.info(`Extracted ${items.length} items from preloaded data.`);
+            const pageNumber = Number(listingData.pageNumber || pageNo) || pageNo;
+            const itemsPerPage = Number(listingData.itemsPerPage || items.length) || items.length || 0;
+            const totalCount = Number(listingData.count) || null;
+            const totalPages = totalCount && itemsPerPage ? Math.ceil(totalCount / itemsPerPage) : null;
+            log.debug(`Extracted ${items.length} items from preloaded data.`);
 
             const toPush = [];
             for (const item of items) {
@@ -388,19 +402,30 @@ Actor.main(async () => {
 
             if (toPush.length > 0) {
                 await Dataset.pushData(toPush);
-                log.info(`Saved ${toPush.length} products from listing. Total saved: ${saved}/${RESULTS_WANTED}`);
+                log.info(`Saved ${toPush.length} products. Total saved: ${saved}/${RESULTS_WANTED}`);
             }
 
             // Pagination
-            if (saved < RESULTS_WANTED && pageNo < MAX_PAGES) {
-                const html = await page.content().catch(() => '');
-                const $ = cheerio.load(html);
-                const nextPage = findNextPage($, request.url);
-                if (nextPage) {
-                    log.info(`Found next page: ${nextPage}`);
+            if (saved < RESULTS_WANTED && pageNumber < MAX_PAGES) {
+                let nextPageNo = pageNumber + 1;
+                if (totalPages && nextPageNo > totalPages) nextPageNo = null;
+
+                let nextPageUrl = nextPageNo ? buildNextPageUrl(request.url, nextPageNo) : null;
+
+                if (!nextPageUrl) {
+                    const html = await page.content().catch(() => '');
+                    const $ = cheerio.load(html);
+                    nextPageUrl = findNextPage($, request.url);
+                    if (nextPageUrl) {
+                        nextPageNo = pageNumber + 1;
+                    }
+                }
+
+                if (nextPageUrl) {
+                    log.info(`Queueing next page ${nextPageNo}${totalPages ? `/${totalPages}` : ''}`);
                     await crawler.addRequests([{
-                        url: nextPage,
-                        userData: { label: 'LIST', pageNo: pageNo + 1 }
+                        url: nextPageUrl,
+                        userData: { label: 'LIST', pageNo: nextPageNo }
                     }]);
                 }
             }

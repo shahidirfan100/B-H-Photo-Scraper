@@ -1,6 +1,6 @@
 {
   "name": "bh-photo-scraper",
-  "version": "1.0.0",
+  "version": "1.0",
   "description": "Lightweight B&H Photo product scraper using Cheerio (Crawlee + gotScraping).",
   "type": "module",
   "dependencies": {
