@@ -120,22 +120,59 @@ const extractListingItemsFromDom = ($, baseUrl) => {
         if (!url || seen.has(url)) return;
         seen.add(url);
 
+        // Enhanced image extraction - try multiple sources and resolutions
         const imgSrc = card.find('[data-selenium="miniProductPageImg"]').attr('src')
             || card.find('[data-selenium="miniProductPageImg"]').attr('data-src')
+            || card.find('img[data-selenium="miniProductPageImg"]').attr('data-original')
             || card.find('img').first().attr('src')
             || card.find('img').first().attr('data-src');
 
         const featured_image = normalizeImageUrl(imgSrc, baseUrl);
+        
+        // Collect all image variations
+        const allImages = [];
+        if (featured_image) allImages.push(featured_image);
+        // Try to get higher res version by replacing resolution in URL
+        if (featured_image) {
+            const largerImg = featured_image.replace(/images\d+x\d+/, 'images500x500');
+            if (largerImg !== featured_image) allImages.push(largerImg);
+        }
 
         const priceWhole = card.find('[data-selenium="uppedDecimalPriceFirst"]').first().text();
         const priceFrac = card.find('[data-selenium="uppedDecimalPriceSecond"]').first().text();
         const price = parsePriceParts(priceWhole, priceFrac);
 
-        const skuInfo = card.find('[data-selenium="miniProductPageProductSkuInfo"]').text();
+        // Enhanced SKU/bhId extraction
+        const skuInfo = card.find('[data-selenium="miniProductPageProductSkuInfo"]').text()
+            || card.find('.sku-info').text()
+            || card.find('[class*="sku"]').text();
+        const bhId = parseBhIdFromSkuInfo(skuInfo);
 
-        // Try to extract stock status from DOM
-        const stockText = card.find('[data-selenium="miniProductPageBuyBoxStockAvailabilityText"]').text().trim().toUpperCase();
-        const in_stock = stockText.includes('IN STOCK') ? true : (stockText.includes('OUT OF STOCK') || stockText.includes('DISCONTINUED') ? false : null);
+        // Enhanced stock status extraction - try multiple selectors
+        let in_stock = null;
+        const stockText = (
+            card.find('[data-selenium="miniProductPageBuyBoxStockAvailabilityText"]').text() ||
+            card.find('[data-selenium="stockAvailability"]').text() ||
+            card.find('.stock-availability').text() ||
+            card.find('[class*="stock"]').text() ||
+            ''
+        ).trim().toUpperCase();
+        
+        if (stockText) {
+            if (stockText.includes('IN STOCK') && !stockText.includes('OUT OF STOCK')) {
+                in_stock = true;
+            } else if (stockText.includes('OUT OF STOCK') || stockText.includes('DISCONTINUED') || stockText.includes('UNAVAILABLE')) {
+                in_stock = false;
+            }
+        }
+
+        // Enhanced reviews extraction
+        const reviewsText = card.find('[data-selenium="miniProductPageProductRating"]').text()
+            || card.find('.reviews-count').text()
+            || card.find('[class*="review"]').text()
+            || '';
+        const reviewsMatch = reviewsText.match(/(\d+)\s*(review|rating)/i);
+        const reviews = reviewsMatch ? Number(reviewsMatch[1]) : 0;
 
         items.push({
             name: name || null,
@@ -144,13 +181,13 @@ const extractListingItemsFromDom = ($, baseUrl) => {
             currency: 'USD',
             category: extractCategoryFromUrl(baseUrl),
             in_stock,
-            reviews: 0,
+            reviews,
             featured_image,
-            images: featured_image ? [featured_image] : [],
+            images: [...new Set(allImages.filter(Boolean))],
             description_text: name || null,
             url,
             sku: parseSkuFromUrl(url),
-            bhId: parseBhIdFromSkuInfo(skuInfo),
+            bhId,
             _source: 'bhphotovideo.com',
         });
     });
@@ -560,16 +597,29 @@ Actor.main(async () => {
 
             // Extract data directly from the window global with multiple attempts
             let preloadedData = null;
+            let html = '';
             try {
                 // Method 1: Extract from HTML source (fastest and most reliable)
-                const html = await page.content();
-                const preloadedMatch = html.match(/window\.__PRELOADED_DATA__\s*=\s*({.*?});?\s*<\/script>/s);
-                if (preloadedMatch) {
-                    try {
-                        preloadedData = JSON.parse(preloadedMatch[1]);
-                        log.debug('Successfully extracted __PRELOADED_DATA from HTML source');
-                    } catch (e) {
-                        log.warning(`Failed to parse __PRELOADED_DATA from HTML: ${e.message}`);
+                html = await page.content();
+                
+                // Try multiple regex patterns to match __PRELOADED_DATA
+                const patterns = [
+                    /window\.__PRELOADED_DATA__\s*=\s*({[^;]*});/s,
+                    /window\.__PRELOADED_DATA__\s*=\s*({.*?})\s*;/s,
+                    /__PRELOADED_DATA__\s*=\s*({[^;]*});/s,
+                ];
+                
+                for (const pattern of patterns) {
+                    const preloadedMatch = html.match(pattern);
+                    if (preloadedMatch) {
+                        try {
+                            preloadedData = JSON.parse(preloadedMatch[1]);
+                            log.debug('Successfully extracted __PRELOADED_DATA from HTML source');
+                            break;
+                        } catch (e) {
+                            log.debug(`Failed to parse with pattern: ${e.message}`);
+                            continue;
+                        }
                     }
                 }
                 
@@ -592,8 +642,10 @@ Actor.main(async () => {
                 log.debug(`No preloaded data structure. Has __PRELOADED_DATA: ${!!preloadedData}`);
                 log.warning(`Failed to find preloaded data on ${request.url}. Falling back to DOM check.`);
 
+                // Use already fetched HTML or get it if not available
+                if (!html) html = await page.content().catch(() => '');
+                
                 // Fallback: Check if there's any listing items in the DOM anyway
-                const html = await page.content().catch(() => '');
                 if (/cf-chl|cloudflare|checking your browser|access denied/i.test(html)) {
                     session?.markBad();
                     throw new Error('Blocked by anti-bot protection');
