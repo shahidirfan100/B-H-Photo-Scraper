@@ -1,53 +1,40 @@
-// main.js - Optimized for speed, stealth, and cost
+// main.js - Robust Playwright Firefox implementation
+process.env.CRAWLEE_DISABLE_SYSTEM_INFO_LOGGING = 'true';
+process.env.CRAWLEE_MEMORY_MB = '2048';
+process.env.CRAWLEE_SYSTEM_INFO_COLLECTION_INTERVAL_MS = '3600000';
+process.env.APIFY_DISABLE_MEMORY_AUTOSCALING = 'true';
 import { Actor, log } from 'apify';
-import { CheerioCrawler, Dataset } from 'crawlee';
-import { HeaderGenerator } from 'header-generator';
+import { PlaywrightCrawler, Dataset } from 'crawlee';
+import { firefox } from 'playwright';
 import * as cheerio from 'cheerio';
 
-// ---------- Helper utilities ----------
+// ---------- CONFIGURATION & UTILS ----------
 
-/**
- * Clamp and sanitize integer input.
- */
+const USER_AGENTS = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.7; rv:147.0) Gecko/20100101 Firefox/147.0',
+    'Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0',
+];
+
+const getRandomUserAgent = () => USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+
 const clampInt = (value, { min, max, defaultValue }) => {
     const num = Number.isFinite(Number(value)) ? Number(value) : defaultValue;
-    const clamped = Math.min(max, Math.max(min, num));
-    return clamped;
+    return Math.min(max, Math.max(min, num));
 };
 
-// Static browser-like headers for stealth
-const STATIC_HEADERS = {
-    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Cache-Control': 'max-age=0',
-    'Upgrade-Insecure-Requests': '1',
-    'Sec-Fetch-Dest': 'document',
-    'Sec-Fetch-Mode': 'navigate',
-    'Sec-Fetch-Site': 'same-origin',
-    'Sec-Fetch-User': '?1',
-    Connection: 'keep-alive',
-};
-
-/**
- * Convert relative URL to absolute using base.
- */
 const toAbs = (href, base) => {
-    if (!href) return null;
+    if (!href || typeof href !== 'string') return null;
     try {
         if (href.startsWith('http://') || href.startsWith('https://')) return href;
-        if (!base) return null;
         return new URL(href, base).toString();
     } catch {
         return null;
     }
 };
 
-/**
- * Normalize product URLs for deduplication.
- * Strip query/hash to avoid duplicates like ?c3api=xxx.
- */
 const normalizeProductUrl = (rawUrl) => {
-    if (!rawUrl) return null;
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
     try {
         const u = new URL(rawUrl);
         u.hash = '';
@@ -58,746 +45,377 @@ const normalizeProductUrl = (rawUrl) => {
     }
 };
 
-/**
- * Build Cookie header from either a string or JSON-like structure.
- */
-const buildCookieHeader = (cookies, cookiesJson) => {
-    if (typeof cookies === 'string' && cookies.trim()) {
-        return cookies.trim();
-    }
-
-    if (cookies && typeof cookies === 'object') {
-        return Object.entries(cookies)
-            .filter(([, v]) => v !== undefined && v !== null)
-            .map(([k, v]) => `${k}=${v}`)
-            .join('; ');
-    }
-
-    if (typeof cookiesJson === 'string' && cookiesJson.trim()) {
-        try {
-            const parsed = JSON.parse(cookiesJson);
-            if (Array.isArray(parsed)) {
-                return parsed
-                    .map((c) => {
-                        if (!c || typeof c !== 'object') return null;
-                        const name = c.name || c.key;
-                        const value = c.value;
-                        if (!name || value === undefined || value === null) return null;
-                        return `${name}=${value}`;
-                    })
-                    .filter(Boolean)
-                    .join('; ');
-            }
-            if (parsed && typeof parsed === 'object') {
-                return Object.entries(parsed)
-                    .filter(([, v]) => v !== undefined && v !== null)
-                    .map(([k, v]) => `${k}=${v}`)
-                    .join('; ');
-            }
-        } catch {
-            // fall through
+const pickString = (...values) => {
+    for (const v of values) {
+        if (typeof v === 'string') {
+            const s = v.trim();
+            if (s) return s;
         }
     }
-
-    if (cookiesJson && typeof cookiesJson === 'object') {
-        return Object.entries(cookiesJson)
-            .filter(([, v]) => v !== undefined && v !== null)
-            .map(([k, v]) => `${k}=${v}`)
-            .join('; ');
-    }
-
     return null;
 };
 
-/**
- * Find product links on a B&H listing/search page.
- */
-const findProductLinks = ($, base) => {
-    const links = new Set();
-
-    const add = (href) => {
-        if (!href) return;
-        const abs = toAbs(href, base);
-        if (!abs) return;
-        // Basic filter to make sure it's a product page
-        if (abs.includes('/c/product/')) {
-            links.add(abs);
-        }
-    };
-
-    // hrefs containing /c/product/
-    $('a[href*="/c/product/"]').each((_, el) => add($(el).attr('href')));
-
-    // various data attributes used across B&H layouts
-    $('[data-product-url], [data-url]').each((_, el) => {
-        add($(el).attr('data-product-url') || $(el).attr('data-url'));
-    });
-
-    $('[data-selenium*="productLink"], [data-selenium*="miniProductPage"], [data-selenium*="productTitle"] a').each(
-        (_, el) => add($(el).attr('href')),
-    );
-
-    // Fallback for cards/tile containers
-    $('.product-tile a, .result-item a, .product-list a').each((_, el) => add($(el).attr('href')));
-
-    return [...links];
+const pickNameFromObject = (value) => {
+    if (!value) return null;
+    if (typeof value === 'string') return pickString(value);
+    if (typeof value === 'object') {
+        return pickString(value.name, value.label, value.title, value.displayName, value.value);
+    }
+    return null;
 };
 
-/**
- * Find next-page URL from pagination controls.
- */
-const findNextPage = ($, currentUrl) => {
-    const selectors = [
-        'a[data-selenium="paginationNext"]',
-        'a[data-selenium="nextPage"]',
-        'a.pagination-next',
-        'a.pagination__next',
-        'a[aria-label="Next"]',
-        '.pagination a.next',
-        '.pagination a[rel="next"]',
+const inferBrandFromName = (name) => {
+    if (!name) return null;
+    let cleaned = String(name).replace(/\s+/g, ' ').trim();
+    if (!cleaned) return null;
+
+    const prefixRe = /^(used|refurbished|open box|pre-owned|preowned|previously owned|demo|like-new|factory refurbished)\s+/i;
+    cleaned = cleaned.replace(prefixRe, '').trim();
+    if (!cleaned) return null;
+
+    const multiWordBrands = [
+        'OM SYSTEM',
+        'BLACKMAGIC DESIGN',
+        'RED DIGITAL CINEMA',
+        'PHASE ONE',
+        'GO PRO',
+        'B + W',
+        'B+W',
     ];
 
-    for (const selector of selectors) {
-        const href = $(selector).attr('href');
-        if (href) {
-            const abs = toAbs(href, currentUrl);
-            if (abs) return abs;
-        }
+    const upper = cleaned.toUpperCase();
+    for (const brand of multiWordBrands) {
+        if (upper.startsWith(brand)) return brand.replace(/\s+/g, ' ').replace('GO PRO', 'GoPro');
     }
 
-    const relNext = $('link[rel="next"]').attr('href') || $('a[rel="next"]').attr('href');
-    if (relNext) return toAbs(relNext, currentUrl);
+    return cleaned.split(' ')[0];
+};
 
-    // Fallback: increment ?p= or ?page=
+const extractCategoryFromUrl = (pageUrl) => {
+    if (!pageUrl) return null;
     try {
-        const current = new URL(currentUrl);
-        const pageParam = current.searchParams.get('p') || current.searchParams.get('page') || '1';
-        const nextPage = Number(pageParam) + 1;
-        if (Number.isFinite(nextPage)) {
-            if (current.searchParams.has('p')) {
-                current.searchParams.set('p', String(nextPage));
-            } else {
-                current.searchParams.set('page', String(nextPage));
-            }
-            return current.toString();
+        const u = new URL(pageUrl);
+        const match = u.pathname.match(/\/c\/buy\/([^/]+)/i);
+        if (match?.[1]) {
+            return decodeURIComponent(match[1]).replace(/-/g, ' ').trim() || null;
         }
     } catch {
-        // ignore
-    }
-
-    return null;
-};
-
-/**
- * Try to parse a numeric price from text.
- */
-const parsePriceFromText = (text) => {
-    if (!text) return null;
-    const cleaned = text.replace(/,/g, '');
-    const match = cleaned.match(/(\d+(\.\d{1,2})?)/);
-    if (!match) return null;
-    const value = Number(match[1]);
-    return Number.isFinite(value) ? value : null;
-};
-
-/**
- * Extract review count from DOM as fallback when JSON-LD is missing.
- */
-const getReviewCountFromDom = ($) => {
-    const selectors = [
-        '[itemprop="reviewCount"]',
-        '[data-selenium="reviewCount"]',
-        '.review-count',
-        '.rating__count',
-        '.reviews-count',
-    ];
-    for (const selector of selectors) {
-        const text = $(selector).first().text().trim();
-        const num = parsePriceFromText(text);
-        if (num !== null) return num;
+        return null;
     }
     return null;
 };
 
-/**
- * Extract simple in-stock boolean from DOM.
- */
-const parseStockFromDom = ($) => {
-    const selectors = [
-        '[data-selenium="availability"]',
-        '[data-selenium="stockStatus"]',
-        '.stock-status',
-        '.availability-status',
-        '.stock',
-        '[itemprop="availability"]',
-    ];
+const extractCategoryName = (data, pageUrl) => {
+    const direct = pickString(
+        data?.categoryName,
+        pickNameFromObject(data?.category),
+        pickNameFromObject(data?.categoryInfo),
+        pickNameFromObject(data?.categoryData),
+        pickNameFromObject(data?.pageMeta?.category),
+    );
+    if (direct) return direct;
 
-    for (const selector of selectors) {
-        const text = $(selector).first().text().trim().toLowerCase();
-        if (!text) continue;
-        if (text.includes('in stock') || text.includes('available') || text.includes('ships')) {
-            return true;
-        }
-        if (text.includes('out of stock') || text.includes('sold out') || text.includes('backordered')) {
-            return false;
-        }
+    const crumbs =
+        data?.breadcrumbs ||
+        data?.breadCrumbs ||
+        data?.breadcrumbList ||
+        data?.breadCrumbList ||
+        data?.breadcrumb ||
+        null;
+
+    const list = Array.isArray(crumbs)
+        ? crumbs
+        : Array.isArray(crumbs?.items)
+            ? crumbs.items
+            : null;
+
+    if (list && list.length > 0) {
+        const last = list[list.length - 1];
+        return pickNameFromObject(last);
     }
 
-    return null;
+    return extractCategoryFromUrl(pageUrl);
 };
 
-/**
- * Extract product data from JSON-LD scripts on detail page.
- */
+const extractBrand = (item) => {
+    const core = item?.core || {};
+    const fromCore =
+        pickString(
+            core.brandName,
+            pickNameFromObject(core.brand),
+            core.brandShortName,
+            core.brandLabel,
+            core.manufacturer,
+            core.manufacturerName,
+        ) || null;
+
+    if (fromCore) return fromCore;
+
+    const fromItem =
+        pickString(
+            item?.brandName,
+            pickNameFromObject(item?.brand),
+            item?.manufacturer,
+            item?.manufacturerName,
+        ) || null;
+
+    if (fromItem) return fromItem;
+
+    return inferBrandFromName(
+        pickString(core.shortDescription, core.brandSeriesModel, core.skuName, item?.name),
+    );
+};
+
+// ---------- EXTRACTION LOGIC ----------
+
 const extractFromJsonLd = ($) => {
     const scripts = $('script[type="application/ld+json"]');
-
     const entries = [];
 
     scripts.each((_, el) => {
-        const content = $(el).html();
-        if (!content) return;
-
         try {
+            const content = $(el).html() || '';
             const parsed = JSON.parse(content);
-
-            const asArray = Array.isArray(parsed)
-                ? parsed
-                : parsed['@graph'] && Array.isArray(parsed['@graph'])
-                    ? parsed['@graph']
-                    : [parsed];
-
-            for (const entry of asArray) {
-                if (!entry || typeof entry !== 'object') continue;
-                entries.push(entry);
+            const asArray = Array.isArray(parsed) ? parsed : parsed['@graph'] || [parsed];
+            if (Array.isArray(asArray)) {
+                entries.push(...asArray);
+            } else {
+                entries.push(asArray);
             }
-        } catch {
-            // ignore malformed JSON-LD blocks
-        }
+        } catch { /* ignore */ }
     });
 
-    if (!entries.length) return null;
-
-    const isProductLike = (entry) => {
-        const typeValue = entry['@type'] || entry.type;
-        const types = Array.isArray(typeValue) ? typeValue : [typeValue];
-        return types.some((t) => typeof t === 'string' && t.toLowerCase().includes('product'));
+    const isProductLike = (e) => {
+        if (!e) return false;
+        const type = e['@type'] || e.type;
+        if (Array.isArray(type)) return type.some(t => typeof t === 'string' && t.toLowerCase().includes('product'));
+        return typeof type === 'string' && type.toLowerCase().includes('product');
     };
 
     const productEntry = entries.find(isProductLike) || entries[0];
     if (!productEntry) return null;
 
-    const offers = Array.isArray(productEntry.offers)
-        ? productEntry.offers[0]
-        : productEntry.offers || {};
+    const offers = Array.isArray(productEntry.offers) ? productEntry.offers[0] : productEntry.offers || {};
     const rating = productEntry.aggregateRating || {};
-    const images = productEntry.image
-        ? Array.isArray(productEntry.image)
-            ? productEntry.image
-            : [productEntry.image]
-        : [];
 
     return {
         name: productEntry.name || null,
         description_html: productEntry.description || null,
-        brand: productEntry.brand?.name || productEntry.manufacturer?.name || null,
+        brand: (productEntry.brand?.name || productEntry.manufacturer?.name) || (typeof productEntry.brand === 'string' ? productEntry.brand : null),
         sku: productEntry.sku || null,
         mpn: productEntry.mpn || null,
         gtin: productEntry.gtin13 || productEntry.gtin || null,
         price: offers.price ? Number(offers.price) : null,
         currency: offers.priceCurrency || null,
-        in_stock:
-            typeof offers.availability === 'string'
-                ? offers.availability.toLowerCase().includes('instock')
-                : null,
+        in_stock: typeof offers.availability === 'string' ? offers.availability.toLowerCase().includes('instock') : null,
         rating: rating.ratingValue ? Number(rating.ratingValue) : null,
         reviews: rating.reviewCount ? Number(rating.reviewCount) : null,
-        images,
+        images: Array.isArray(productEntry.image) ? productEntry.image : (productEntry.image ? [productEntry.image] : []),
     };
 };
 
-/**
- * Take Cheerio DOM + URL and build final product object.
- */
-const extractProduct = ($, url, opts) => {
-    const { collectDetails, category } = opts;
-    const json = extractFromJsonLd($) || {};
-    const data = { ...json };
-
-    // Basic text fallbacks
-    if (!data.name) {
-        data.name =
-            $('h1[data-selenium="productTitle"], h1.product-title, .product-name, h1').first().text().trim() ||
-            null;
-    }
-
-    if (!data.brand) {
-        data.brand =
-            $('[data-selenium="productBrand"], .brand-name, .manufacturer, [itemprop="brand"]').first().text().trim() ||
-            null;
-    }
-
-    if (!data.price) {
-        const priceText =
-            $('[data-selenium="productPrice"], .price-current, .product-price, [itemprop="price"]')
-                .first()
-                .text()
-                .trim() || '';
-        data.price = parsePriceFromText(priceText);
-    }
-
-    if (!data.currency) {
-        const currencyMeta =
-            $('meta[itemprop="priceCurrency"]').attr('content') ||
-            $('[itemprop="priceCurrency"]').attr('content') ||
-            null;
-        data.currency = currencyMeta || null;
-    }
-
-    if (data.in_stock === null || data.in_stock === undefined) {
-        const fromDom = parseStockFromDom($);
-        if (fromDom !== null) data.in_stock = fromDom;
-    }
-
-    // Description
-    if (!data.description_html && collectDetails) {
-        const descriptionEl = $(
-            '[data-selenium="productDescription"], .product-description, .details, #Overview, #description',
-        ).first();
-        data.description_html = descriptionEl.html()?.trim() || null;
-    }
-
-    if (!data.description_text && data.description_html) {
-        // Use Cheerio instead of JSDOM for faster, lighter text extraction
-        const $desc = cheerio.load(`<div>${data.description_html}</div>`);
-        data.description_text = $desc('div').text().trim() || null;
-    }
-
-    // Images fallback
-    if ((!data.images || !data.images.length) && collectDetails) {
-        const imgs = $(
-            'img[data-selenium="productImage"], .product-image img, [data-selenium="mainImage"] img, .swiper-slide img',
-        )
-            .map((_, img) => $(img).attr('src') || $(img).attr('data-src') || $(img).attr('data-lazy-src'))
-            .get()
-            .filter(
-                (src) =>
-                    src &&
-                    !src.includes('placeholder') &&
-                    !src.includes('lazy') &&
-                    !src.includes('spinner') &&
-                    !src.startsWith('data:'),
-            );
-        data.images = imgs.map((src) => toAbs(src, url)).filter(Boolean);
-    }
-
-    if (!data.featured_image && data.images?.length) {
-        data.featured_image = data.images[0];
-    }
-
-    // Reviews fallback
-    if (!data.reviews) {
-        data.reviews = getReviewCountFromDom($);
-    }
-
-    // Always include base fields
-    data.url = url;
-    data._source = 'bhphotovideo.com';
-    data.category = category || data.category || null;
-
-    // For non-detail mode we can keep it minimal
-    if (!collectDetails) {
-        return {
-            url: data.url,
-            name: data.name || null,
-            category: data.category,
-            _source: data._source,
-        };
-    }
-
-    return data;
+const findProductLinks = ($, base) => {
+    const links = new Set();
+    $('a[href*="/c/product/"]').each((_, el) => {
+        const href = $(el).attr('href');
+        // Filter out reviews and other noisy links
+        if (href && !href.includes('/reviews') && !href.includes('?')) {
+            const abs = toAbs(href, base);
+            if (abs && abs.includes('/c/product/')) links.add(abs);
+        }
+    });
+    $('[data-product-url], [data-url]').each((_, el) => {
+        const href = $(el).attr('data-product-url') || $(el).attr('data-url');
+        if (href && !href.includes('/reviews') && !href.includes('?')) {
+            const abs = toAbs(href, base);
+            if (abs && abs.includes('/c/product/')) links.add(abs);
+        }
+    });
+    return [...links];
 };
 
-// ---------- Main actor logic ----------
+const findNextPage = ($, currentUrl) => {
+    const nextLink = $('a[data-selenium="paginationNext"], a[rel="next"], a.pagination-next').first().attr('href');
+    return nextLink ? toAbs(nextLink, currentUrl) : null;
+};
+
+// ---------- MAIN ACTOR ----------
 
 Actor.main(async () => {
-    log.info('Actor started ✅');
+    log.info('Actor started ✅ (Robust Playwright Firefox)');
 
     const input = (await Actor.getInput()) || {};
+    log.info('Input received', {
+        url: !!input.url,
+        startUrls: Array.isArray(input.startUrls) ? input.startUrls.length : 0
+    });
+
     const {
-        results_wanted: RESULTS_WANTED_RAW = 100,
-        max_pages: MAX_PAGES_RAW = 50,
+        startUrls = [],
+        url: singleUrl,
+        results_wanted = 100,
+        max_pages = 50,
         collectDetails = true,
-        startUrl,
-        startUrls,
-        url,
-        category = '',
         proxyConfiguration: proxyInput,
-        cookies,
-        cookiesJson,
-        dedupe = true,
-        maxConcurrency: maxConcurrencyInput,
     } = input;
 
-    const RESULTS_WANTED = clampInt(RESULTS_WANTED_RAW, {
-        min: 1,
-        max: 1000,
-        defaultValue: 100,
-    });
+    const RESULTS_WANTED = clampInt(results_wanted, { min: 1, max: 1000, defaultValue: 100 });
+    const MAX_PAGES = clampInt(max_pages, { min: 1, max: 200, defaultValue: 50 });
 
-    const MAX_PAGES = clampInt(MAX_PAGES_RAW, {
-        min: 1,
-        max: 200,
-        defaultValue: 50,
-    });
-
-    const maxConcurrency = clampInt(maxConcurrencyInput, {
-        min: 1,
-        max: 16,
-        defaultValue: 3,
-    });
-
-    log.info('Input received', {
-        // `searchTerm` and `category` are no longer required in schema; use direct URL(s)
-        RESULTS_WANTED,
-        MAX_PAGES,
-        collectDetails,
-        hasStartUrl: !!startUrl,
-        startUrlsCount: Array.isArray(startUrls) ? startUrls.length : 0,
-        hasUrl: !!url,
-        maxConcurrency,
-        dedupe,
-    });
-
-    // Build starting URLs
-    const initialUrls = [];
-
-    if (Array.isArray(startUrls) && startUrls.length) {
-        for (const item of startUrls) {
-            if (!item) continue;
-            if (typeof item === 'string') {
-                initialUrls.push(item);
-            } else if (typeof item === 'object' && item.url) {
-                initialUrls.push(item.url);
-            }
-        }
-    }
-
-    if (startUrl) {
-        if (typeof startUrl === 'string') {
-            initialUrls.push(startUrl);
-        } else if (typeof startUrl === 'object' && startUrl.url) {
-            initialUrls.push(startUrl.url);
-        }
-    }
-
-    if (url) {
-        if (typeof url === 'string') {
-            initialUrls.push(url);
-        } else if (typeof url === 'object' && url.url) {
-            initialUrls.push(url.url);
-        }
-    }
-
-    if (!initialUrls.length) {
-        // Enforce URL-only inputs in runtime because the input schema doesn't allow complex
-        // `anyOf` validation. Apify QA expects direct URLs for reproducibility.
-        throw new Error('You must provide either `url`, `startUrl`, or `startUrls` in the input.');
-    }
-
-    // Deduplicate initial URLs
-    const startRequests = [...new Set(initialUrls.filter(Boolean))].map((u) => ({
-        url: u,
-        userData: {
-            label: 'LIST',
-            pageNo: 1,
-        },
-    }));
-
-    log.info('Starting URLs prepared', {
-        count: startRequests.length,
-        urls: startRequests.map((r) => r.url),
-    });
-
-    const headerGenerator = new HeaderGenerator({
-        browsers: ['chrome', 'firefox', 'edge'],
-        devices: ['desktop'],
-        operatingSystems: ['windows', 'macos', 'linux'],
-        locales: ['en-US', 'en'],
-    });
-
-    const proxyConf = await Actor.createProxyConfiguration({
-        ...(proxyInput || {}),
-        useApifyProxy: proxyInput?.useApifyProxy ?? true,
-    });
-
-    if (!proxyConf) {
-        throw new Error('Proxy configuration failed. Please configure `proxyConfiguration` for this actor.');
-    }
-
-    log.info('Proxy configuration initialized');
+    const proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
 
     let saved = 0;
-    const detailSeen = new Set();
+    const seenDetails = new Set();
 
-    const hasDetailSeen = (u) => detailSeen.has(u);
-    const markDetailSeen = (u) => detailSeen.add(u);
+    // Prepare initial requests
+    const initialRequests = [];
+    if (singleUrl) initialRequests.push({ url: singleUrl, userData: { label: 'LIST', pageNo: 1 } });
+    if (Array.isArray(startUrls)) {
+        for (const item of startUrls) {
+            const u = typeof item === 'string' ? item : item.url;
+            if (u) initialRequests.push({ url: u, userData: { label: 'LIST', pageNo: 1 } });
+        }
+    }
 
-    const crawler = new CheerioCrawler({
-        proxyConfiguration: proxyConf,
-        maxConcurrency,
-        // 3 retries to handle transient proxy errors (595 ECONNRESET)
-        maxRequestRetries: 3,
-        requestHandlerTimeoutSecs: 45,
-        retryOnBlocked: true,
-        // Enable HTTP/2 for modern browser fingerprint
-        additionalMimeTypes: ['application/json'],
-        sessionPoolOptions: {
-            maxPoolSize: 12,
-            sessionOptions: {
-                maxUsageCount: 8,  // Reuse healthy sessions longer
-                maxAgeSecs: 300,   // 5 min session lifetime
-            },
-            blockedStatusCodes: [403, 429, 503],
+    if (initialRequests.length === 0) {
+        throw new Error('No starting URLs provided in input. Please specify "url" or "startUrls".');
+    }
+
+    const crawler = new PlaywrightCrawler({
+        proxyConfiguration,
+        launchContext: {
+            launcher: firefox,
+            launchOptions: { headless: true },
+            userAgent: getRandomUserAgent(),
         },
+        maxConcurrency: 2, // Slightly lower concurrency to avoid triggering rate limits
+        maxRequestRetries: 5, // More retries for transient blocks
+        requestHandlerTimeoutSecs: 120, // Longer timeout for slow responses
+
         preNavigationHooks: [
-            async ({ request, session }, gotOptions) => {
-                // Balanced delays: 250-550ms base + jitter (faster than original 700-1500ms)
-                const baseDelay = 250 + Math.random() * 300;
-                const blockedCount = session?.userData?.blockedCount || 0;
-                const jitter = Math.random() * 0.4 - 0.2; // ±20% jitter
-                const extraBackoff = blockedCount > 0 ? (500 * Math.min(4, blockedCount)) * (1 + jitter) : 0;
-                await new Promise((resolve) => setTimeout(resolve, baseDelay + extraBackoff));
-
-                // Generate dynamic browser headers
-                const dynamicHeaders = headerGenerator.getHeaders({});
-                const referer = request?.userData?.from || 'https://www.bhphotovideo.com/';
-
-                // Single consolidated header merge for stealth
-                gotOptions.headers = {
-                    ...(gotOptions.headers || {}),
-                    ...dynamicHeaders,
-                    ...STATIC_HEADERS,
-                    Referer: referer,
-                    Origin: 'https://www.bhphotovideo.com',
-                };
-
-                // Copy client hints with canonical casing
-                if (dynamicHeaders['sec-ch-ua']) gotOptions.headers['Sec-CH-UA'] = dynamicHeaders['sec-ch-ua'];
-                if (dynamicHeaders['sec-ch-ua-platform']) gotOptions.headers['Sec-CH-UA-Platform'] = dynamicHeaders['sec-ch-ua-platform'];
-                if (dynamicHeaders['sec-ch-ua-mobile']) gotOptions.headers['Sec-CH-UA-Mobile'] = dynamicHeaders['sec-ch-ua-mobile'];
-
-                // Enable HTTP/2 for modern fingerprint
-                gotOptions.http2 = true;
-                gotOptions.https = { rejectUnauthorized: true };
-
-                const cookieHeader = buildCookieHeader(cookies, cookiesJson);
-                if (cookieHeader) {
-                    gotOptions.headers.Cookie = cookieHeader;
-                }
+            async ({ page }) => {
+                await page.route('**/*', (route) => {
+                    const type = route.request().resourceType();
+                    // Keep stylesheets to ensure BH sets window.__PRELOADED_DATA.
+                    if (['image', 'font', 'media'].includes(type)) {
+                        return route.abort();
+                    }
+                    return route.continue();
+                });
             },
         ],
-        failedRequestHandler: async ({ request, error, log: crawlerLog, session }) => {
-            crawlerLog.error(`Request ${request.url} failed too many times`, {
-                error: error?.message,
-                retryCount: request.retryCount,
-                // Expose some contextual info to debug 403s. Don't leak secrets.
-                sessionId: session?.id,
-                userData: request.userData,
-            });
 
-            // If this looks like a block, give the system a short cooldown to rotate IPs
-            if (error?.message?.includes('Blocked') || error?.message?.includes('Challenge')) {
-                try {
-                    // Small sleep to allow proxy / session rotation
-                    await Actor.sleep(2_500 + Math.random() * 2_500);
-                } catch (e) {
-                    // ignore
-                }
-            }
-        },
-        requestHandler: async ({ request, response, $, enqueueLinks, log: crawlerLog, session }) => {
-            const statusCode = response?.statusCode ?? 200;
-
-            if (statusCode === 403 || statusCode === 429) {
-                crawlerLog.warning(`Blocked request ${request.url} (${statusCode})`);
-
-                // Mark session as bad so it's not re-used
-                // Track blocked count to help with smart backoff and session retirement
-                try {
-                    if (session) {
-                        session.userData = session.userData || {};
-                        session.userData.blockedCount = (session.userData.blockedCount || 0) + 1;
-
-                        // If this session keeps being blocked, retire it from pool
-                        if (session.userData.blockedCount > 2 && typeof session.markBad === 'function') {
-                            await session.markBad();
-                        }
-                    }
-                } catch (e) {
-                    crawlerLog.warning('Failed to mark session as bad', { error: e?.message });
-                }
-
-                // Throw to let retryOnBlocked handle the retry with a new session
-                throw new Error(`Blocked request ${request.url} (${statusCode})`);
-            }
-
-            // Detect anti-bot challenges - only trigger on actual block pages
-            // Check for clear blocking indicators in visible body text only
-            const bodyText = $('body').text() || '';
-            const pageTitle = $('title').text().toLowerCase() || '';
-
-            // These phrases only appear on actual challenge/block pages, not normal product pages
-            const definiteBlockSignatures = [
-                'Checking your browser before accessing',
-                'Please wait while we verify',
-                'Access to this page has been denied',
-                'You have been blocked',
-                'Please complete the security check',
-                'Enable JavaScript and cookies to continue',
-            ];
-
-            // Check page title for block indicators
-            const titleBlockSignatures = ['access denied', 'blocked', 'security check', 'captcha'];
-
-            // Only consider it blocked if we find definite signatures
-            // AND the page doesn't have product content (to avoid false positives)
-            const hasProductContent = $('[data-selenium*="product"], .product-tile, a[href*="/c/product/"]').length > 0;
-            const hasDefiniteBlock = definiteBlockSignatures.some((s) => bodyText.includes(s));
-            const hasTitleBlock = titleBlockSignatures.some((s) => pageTitle.includes(s));
-
-            const isBlocked = !hasProductContent && (hasDefiniteBlock || hasTitleBlock);
-
-            if (isBlocked) {
-                crawlerLog.warning(`Detected challenge page for ${request.url}`, { pageTitle });
-                try {
-                    if (session && typeof session.markBad === 'function') await session.markBad();
-                } catch (e) {
-                    crawlerLog.error('Failed to mark session as bad after challenge detection', { error: e?.message });
-                }
-
-                throw new Error(`Challenge detected on ${request.url}`);
-            }
-
-            const label = request.userData?.label || 'LIST';
-            const pageNo = request.userData?.pageNo || 1;
-
-            if (label === 'LIST') {
-                if (saved >= RESULTS_WANTED) {
-                    return; // Target reached, skip silently
-                }
-
-                // Only log first page to reduce verbosity
-                if (pageNo === 1) {
-                    crawlerLog.info(`Starting scrape`, { url: request.url });
-                }
-
-                const links = findProductLinks($, request.url);
-
-                if (collectDetails) {
-                    const remaining = Math.max(0, RESULTS_WANTED - saved);
-                    if (remaining > 0) {
-                        const normalizedLinks = [];
-                        const seenLocal = new Set();
-
-                        for (const link of links) {
-                            if (!link) continue;
-                            const normalized = normalizeProductUrl(link);
-                            if (!normalized) continue;
-                            if (seenLocal.has(normalized)) continue;
-
-                            seenLocal.add(normalized);
-
-                            if (dedupe && hasDetailSeen(normalized)) continue;
-                            if (dedupe) markDetailSeen(normalized);
-
-                            normalizedLinks.push(link);
-
-                            if (normalizedLinks.length >= remaining) break;
-                        }
-
-                        if (normalizedLinks.length) {
-                            await enqueueLinks({
-                                urls: normalizedLinks,
-                                userData: { label: 'DETAIL', from: request.url },
-                            });
-                        }
-                    }
-                } else {
-                    // Simple mode: just push URLs
-                    const remaining = Math.max(0, RESULTS_WANTED - saved);
-                    const uniqueLinks = [...new Set(links.filter(Boolean))];
-                    const toPush = uniqueLinks.slice(0, remaining).map((link) => ({
-                        url: link,
-                        category: typeof category !== 'undefined' ? category : null,
-                        _source: 'bhphotovideo.com',
-                    }));
-
-                    if (toPush.length) {
-                        await Dataset.pushData(toPush);
-                        saved += toPush.length;
-                        // Log progress every 5 items
-                        if (saved % 5 === 0 || saved >= RESULTS_WANTED) {
-                            crawlerLog.info(`Progress: ${saved}/${RESULTS_WANTED} products saved`);
-                        }
-                    }
-                }
-
-                if (saved < RESULTS_WANTED && pageNo < MAX_PAGES) {
-                    const nextPageUrl = findNextPage($, request.url);
-                    if (nextPageUrl) {
-                        await enqueueLinks({
-                            urls: [nextPageUrl],
-                            userData: { label: 'LIST', pageNo: pageNo + 1, from: request.url },
-                        });
-                    }
-                }
-
+        requestHandler: async ({ page, request, crawler }) => {
+            if (!request) {
+                log.warning('Undefined request object passed to handler');
                 return;
             }
 
-            if (label === 'DETAIL') {
-                // Mark session as healthy when DETAIL pages are successfully fetched
-                try {
-                    if (session && typeof session.markGood === 'function' && statusCode < 400) await session.markGood();
-                } catch (e) {
-                    // Silently ignore
-                }
-                if (!collectDetails || saved >= RESULTS_WANTED) {
-                    return; // Skip silently
-                }
+            const { label = 'LIST', pageNo = 1 } = request.userData || {};
+            log.info(`Processing ${label}: ${request.url} (Page ${pageNo})`);
 
-                try {
-                    const product = extractProduct($, request.url, {
-                        collectDetails,
-                        category: typeof category !== 'undefined' ? category : null,
-                    });
+            if (saved >= RESULTS_WANTED) {
+                log.info('Results wanted reached, skipping request.');
+                return;
+            }
 
-                    if (!product) {
-                        return; // Skip silently if no data
+            // Human-like delay
+            const delay = Math.floor(Math.random() * 2000) + 1000;
+            log.info(`Sleeping for ${delay}ms before processing`);
+            await new Promise(r => setTimeout(r, delay));
+
+            try {
+                await page.waitForLoadState('load', { timeout: 30000 });
+                // We don't need networkidle as the data is injected in the HTML or early JS
+            } catch (e) {
+                log.warning(`Wait for page load failed: ${e.message}`);
+            }
+
+            // Extract data directly from the window global
+            const preloadedData = await page
+                .waitForFunction(() => window.__PRELOADED_DATA, { timeout: 15000 })
+                .then((handle) => handle.jsonValue())
+                .catch(async () => {
+                    try {
+                        return await page.evaluate(() => window.__PRELOADED_DATA);
+                    } catch {
+                        return null;
                     }
+                });
 
-                    await Dataset.pushData(product);
-                    saved += 1;
+            if (!preloadedData || !preloadedData.ListingStore || !preloadedData.ListingStore.response || !preloadedData.ListingStore.response.data) {
+                log.warning(`Failed to find preloaded data on ${request.url}. Falling back to DOM check.`);
 
-                    // Log progress every 5 products or when target is reached
-                    if (saved % 5 === 0 || saved >= RESULTS_WANTED) {
-                        crawlerLog.info(`Progress: ${saved}/${RESULTS_WANTED} products saved`);
-                    }
-                } catch (err) {
-                    crawlerLog.error(`Failed to parse DETAIL page ${request.url}`, {
-                        error: err?.message,
-                    });
+                // Fallback: Check if there's any listing items in the DOM anyway
+                const html = await page.content().catch(() => '');
+                const $ = cheerio.load(html);
+                const links = findProductLinks($, request.url);
+                log.info(`DOM Fallback: Found ${links.length} product links but no preloaded data.`);
+                return;
+            }
+
+            const listingData = preloadedData.ListingStore.response.data || {};
+            const items = listingData.items || [];
+            const listingCategory = extractCategoryName(listingData, request.url);
+            log.info(`Extracted ${items.length} items from preloaded data.`);
+
+            const toPush = [];
+            for (const item of items) {
+                if (saved >= RESULTS_WANTED) break;
+
+                const product = {
+                    name: item.core?.shortDescription || item.core?.brandSeriesModel || null,
+                    brand: extractBrand(item),
+                    price: item.priceInfo?.price ? Number(item.priceInfo.price) : null,
+                    currency: item.priceInfo?.currencyCode || 'USD',
+                    category: listingCategory,
+                    in_stock: item.availabilityInfo?.status === 'IN_STOCK',
+                    reviews: item.reviewInfo?.reviewCount ? Number(item.reviewInfo.reviewCount) : 0,
+                    featured_image: item.mainImage?.detail?.url || null,
+                    images: item.mainImage?.detail?.url ? [item.mainImage.detail.url] : [],
+                    description_text: item.core?.shortDescription || null,
+                    url: item.core?.detailsUrl ? toAbs(item.core.detailsUrl, request.url) : null,
+                    sku: item.itemKey?.skuNo || null,
+                    bhId: item.core?.itemCode || null,
+                    _source: 'bhphotovideo.com'
+                };
+
+                if (product.name) {
+                    toPush.push(product);
+                    saved++;
                 }
+            }
+
+            if (toPush.length > 0) {
+                await Dataset.pushData(toPush);
+                log.info(`Saved ${toPush.length} products from listing. Total saved: ${saved}/${RESULTS_WANTED}`);
+            }
+
+            // Pagination
+            if (saved < RESULTS_WANTED && pageNo < MAX_PAGES) {
+                const html = await page.content().catch(() => '');
+                const $ = cheerio.load(html);
+                const nextPage = findNextPage($, request.url);
+                if (nextPage) {
+                    log.info(`Found next page: ${nextPage}`);
+                    await crawler.addRequests([{
+                        url: nextPage,
+                        userData: { label: 'LIST', pageNo: pageNo + 1 }
+                    }]);
+                }
+            }
+        },
+
+        failedRequestHandler: async ({ request, log: crawlerLog }, error) => {
+            if (request) {
+                crawlerLog.error(`Request ${request.url} failed: ${error.message}`);
+            } else {
+                crawlerLog.error(`Unknown request failed: ${error.message}`);
             }
         },
     });
 
-    await crawler.run(startRequests);
-
-    log.info('Actor finished ✅', {
-        saved,
-        RESULTS_WANTED,
-        MAX_PAGES,
-    });
+    log.info(`Starting crawl with ${initialRequests.length} requests`);
+    await crawler.run(initialRequests);
+    log.info('Actor finished ✅');
 });

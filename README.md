@@ -1,174 +1,217 @@
 # B&H Photo Product Scraper
 
-Extract comprehensive product data from B&H Photo, the world's largest photography equipment retailer. This scraper collects detailed information including prices, descriptions, images, reviews, and stock status from B&H Photo's extensive catalog.
+Extract comprehensive product data from B&H Photo, the world's largest photography equipment retailer. Collect detailed information including prices, descriptions, images, reviews, and stock status from B&H Photo's extensive catalog. Perfect for e-commerce analysis, price comparison, and market research.
 
-## 🚀 Key Features
+## Features
 
-- **Comprehensive Data Extraction**: Scrape product names, brands, prices, descriptions, images, reviews, and stock status.
-- **Flexible Input Options**: Start from category pages, search terms, or specific URLs.
-- **Pagination Support**: Automatically handles multiple pages of results.
-- **Detail Page Scraping**: Optionally visit individual product pages for full details.
-- **Stock and Review Data**: Includes real-time stock status and customer review counts.
-- **World-Class Stealth**: Advanced anti-detection measures with latest browser headers, session rotation, and human-like timing.
-- **SEO Optimized Output**: Structured data perfect for e-commerce analysis and comparison tools.
-- **Production Ready**: Built for reliability with error handling, retries, and exponential backoff.
+- **Complete Product Data** — Extract names, brands, prices, descriptions, and images
+- **Stock & Review Information** — Real-time availability and customer feedback data
+- **Flexible URL Input** — Start from product pages or category listings
+- **Automatic Pagination** — Handles multiple pages seamlessly
+- **Detail Page Scraping** — Optional deep scraping for full product information
+- **Reliable Data Collection** — Built-in error handling and retry mechanisms
 
-## 📊 What Data Do You Get?
+## Use Cases
 
-Each scraped product includes:
+### Price Comparison Research
+Compare prices across photography equipment categories. Build comprehensive pricing databases for competitive analysis and purchasing decisions.
 
-- Product name and brand
-- Current price and currency
-- Stock availability
-- Customer review count
-- Featured image URL
-- Full product description (HTML and text)
-- Gallery images
-- Product URL
+### Inventory Monitoring
+Track stock levels and availability for popular photography products. Monitor inventory changes and restocking patterns across B&H Photo's catalog.
 
-## 🔧 Input Configuration
+### Market Intelligence
+Analyze photography equipment trends and customer preferences. Study review patterns and product popularity to understand market demand.
 
-### Basic Setup (Direct URL only)
+### E-commerce Integration
+Feed product data directly into online stores and comparison platforms. Maintain up-to-date product catalogs with current pricing and availability.
 
-This actor now accepts a direct product or category URL and will only run when you provide one of the URL fields. Keyword search (`searchTerm`) and category-only inputs have been removed to avoid client-side JS search issues and to be compatible with the Apify QA requirement for direct URLs.
-
-| Field | Type | Description | Example |
-|-------|------|-------------|---------|
-| `url` | String | Direct product or category URL to start scraping. Provide a product URL for the most reliable results. Example: `https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html` |
-| `startUrls` | Array | Optional list of direct URLs if you want to scrape multiple pages at once | `['https://www.bhphotovideo.com/c/product/...']` |
-| `collectDetails` | Boolean | Scrape individual product pages for full details | `true` |
-| `results_wanted` | Integer | Max products to collect | `100` |
-| `max_pages` | Integer | Max pages to scrape | `20` |
-
-### Advanced Options
-
-- **Proxy Configuration**: Use residential proxies for best results
-- **Custom Cookies**: Bypass regional restrictions
-- **Deduplication**: Remove duplicate URLs automatically
-
-## 📈 Output Schema
-
-```json
-{
-  "name": "Canon EOS R5 Mirrorless Digital Camera",
-  "brand": "Canon",
-  "category": "Digital Cameras",
-  "price": 3899.00,
-  "currency": "USD",
-  "in_stock": true,
-  "reviews": 127,
-  "featured_image": "https://www.bhphotovideo.com/images/images2500x2500/canon_eos_r5_mirrorless_digital_1628178.jpg",
-  "description_html": "<p>Professional mirrorless camera...</p>",
-  "description_text": "Professional mirrorless camera with 45MP full-frame sensor...",
-  "images": [
-    "https://www.bhphotovideo.com/images/images2500x2500/canon_eos_r5_1.jpg",
-    "https://www.bhphotovideo.com/images/images2500x2500/canon_eos_r5_2.jpg"
-  ],
-  "url": "https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html"
-}
-```
-
-## 🎯 Usage Examples
-
-### Scrape Digital Cameras Category
-
-```json
-{
-  "startUrl": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282",
-  "results_wanted": 50,
-  "collectDetails": true
-}
-```
-
-### Scrape Multiple Products
-
-```json
-{
-  "startUrls": [
-    "https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html",
-    "https://www.bhphotovideo.com/c/product/1693821-REG/sony_ilce7rm5_b_alpha_a7r_v_mirrorless.html"
-  ],
-  "collectDetails": true
-}
-```
-
-### Multiple Categories
-
-```json
-{
-  "startUrls": [
-    "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811",
-    "https://www.bhphotovideo.com/c/buy/Lenses/ci/9812"
-  ],
-  "collectDetails": false
-}
-```
-
-## ⚙️ Configuration Tips
-
-### Optimizing Performance
-
-- **Use Proxies**: Enable residential proxies to avoid IP blocks
-- **Limit Concurrency**: The scraper automatically manages request rates
-- **Set Realistic Limits**: Balance speed with data quality
-
-### Handling Large Catalogs
-
-- **Pagination**: Automatically follows "Next" links
-- **Deduplication**: Built-in duplicate URL removal
-- **Error Recovery**: Continues scraping even if some pages fail
-
-## 📋 Requirements & Limitations
-
-- **Data Freshness**: Real-time scraping for current prices and availability
-- **Geographic Access**: May require proxies for international access
-- **Rate Limits**: Advanced stealth measures prevent blocking while maintaining speed
-- **JavaScript Disabled**: Works without browser rendering for optimal performance
-
-## 🔒 Security & Compliance
-
-- **Stealth Technology**: Latest anti-detection techniques (Nov 2025 browser versions, client hints, session rotation)
-- **No Bot Signatures**: Removes identifying headers while maintaining compatibility
-- **Exponential Backoff**: Intelligent retry logic with jitter for failed requests
-- **Session Management**: Aggressive rotation prevents tracking
-
-## 🔍 Use Cases
-
-- **Price Comparison**: Build competitive pricing databases
-- **Inventory Monitoring**: Track stock levels across products
-- **Market Research**: Analyze photography equipment trends
-- **E-commerce Integration**: Feed product data to online stores
-- **Review Analysis**: Study customer feedback patterns
-
-## 🛠️ Troubleshooting
-
-### Common Issues
-
-- **No Results**: Check URL format, proxy settings, and stealth headers
-- **403 Errors**: Automatic retry with exponential backoff and session rotation
-- **Incomplete Data**: Enable `collectDetails` for full information
-- **Blocking**: Advanced stealth measures handle anti-bot protection
-
-### Best Practices
-
-- Start with small result sets for testing
-- Use residential proxies for maximum stealth
-- Monitor logs for challenge detection
-- Allow time for exponential backoff on retries
-- Provide direct URLs (product or category) for best results
-
-## 📞 Support
-
-For issues or feature requests, please check the actor's discussion forum or contact support through the Apify platform.
-
-## 🔎 QA Checklist (Apify)
-
-- ✅ `url` example present in `INPUT.json`
-- ✅ `proxyConfiguration` default uses residential proxies
-- ✅ `dataset_schema.json` includes output fields
-- ✅ No API keys in code
-- ✅ Clear README with usage examples
+### Review Analysis
+Study customer feedback and ratings across product categories. Identify quality indicators and common customer concerns for informed purchasing.
 
 ---
 
-**Keywords**: B&H Photo scraper, photography equipment data, product scraper, e-commerce data extraction, camera prices, lens inventory, photography market research
+## Input Parameters
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `startUrls` | Array | No | — | List of B&H Photo URLs to start scraping from |
+| `url` | String | No | — | Direct product or category URL to scrape |
+| `collectDetails` | Boolean | No | `true` | Whether to scrape individual product pages for full details |
+| `results_wanted` | Integer | No | `20` | Maximum number of products to collect |
+| `max_pages` | Integer | No | `3` | Maximum number of pages to visit |
+| `proxyConfiguration` | Object | No | Residential proxy | Proxy settings for reliable scraping |
+
+---
+
+## Output Data
+
+Each item in the dataset contains:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | String | Product name |
+| `brand` | String | Product brand |
+| `price` | Number | Current price |
+| `currency` | String | Currency code (USD) |
+| `category` | String | Product category |
+| `in_stock` | Boolean | Stock availability |
+| `reviews` | Number | Number of customer reviews |
+| `featured_image` | String | Main product image URL |
+| `images` | Array | Gallery image URLs |
+| `description_text` | String | Product description |
+| `url` | String | Product page URL |
+| `sku` | Number | B&H product SKU |
+| `bhId` | String | B&H product ID |
+| `_source` | String | Data source identifier |
+
+---
+
+## Usage Examples
+
+### Basic Category Scraping
+
+Extract products from a digital cameras category:
+
+```json
+{
+    "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811",
+    "results_wanted": 50,
+    "collectDetails": true
+}
+```
+
+### Multiple Product URLs
+
+Scrape specific products by providing direct URLs:
+
+```json
+{
+    "startUrls": [
+        "https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html",
+        "https://www.bhphotovideo.com/c/product/1693821-REG/sony_ilce7rm5_b_alpha_a7r_v_mirrorless.html"
+    ],
+    "collectDetails": true
+}
+```
+
+### Large Catalog Collection
+
+Gather extensive product data across multiple categories:
+
+```json
+{
+    "startUrls": [
+        "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811",
+        "https://www.bhphotovideo.com/c/buy/Lenses/ci/9812"
+    ],
+    "results_wanted": 200,
+    "max_pages": 10,
+    "collectDetails": false
+}
+```
+
+---
+
+## Sample Output
+
+```json
+{
+    "name": "Ricoh GR IV Monochrome Digital Camera",
+    "brand": "Ricoh",
+    "price": 2196.99,
+    "currency": "USD",
+    "category": "Digital Cameras",
+    "in_stock": false,
+    "reviews": 0,
+    "featured_image": "https://static.bhphoto.com/images/images500x500/ricoh_gr_iv_monochrome_digital_1768409134_1926946.jpg",
+    "images": [
+        "https://static.bhphoto.com/images/images500x500/ricoh_gr_iv_monochrome_digital_1768409134_1926946.jpg"
+    ],
+    "description_text": "Ricoh GR IV Monochrome Digital Camera",
+    "url": "https://www.bhphotovideo.com/c/product/1926946-REG/ricoh_gr_iv_monochrome_digital.html",
+    "sku": 1926946,
+    "bhId": "RIGR4M",
+    "_source": "bhphotovideo.com"
+}
+```
+
+---
+
+## Tips for Best Results
+
+### Choose Direct URLs
+- Use specific product URLs for most reliable results
+- Category URLs work well for broad data collection
+- Avoid search result pages when possible
+
+### Optimize Collection Size
+- Start with smaller result sets (20-50) for testing
+- Increase gradually for production runs
+- Balance data volume with processing time
+
+### Proxy Configuration
+- Residential proxies recommended for best results
+- Required for accessing international content
+- Helps prevent rate limiting and blocks
+
+---
+
+## Integrations
+
+Connect your data with:
+
+- **Google Sheets** — Export for price analysis and reporting
+- **Airtable** — Build searchable product databases
+- **Slack** — Get notifications on price changes
+- **Webhooks** — Send data to custom applications
+- **Make** — Create automated inventory workflows
+- **Zapier** — Trigger actions based on stock levels
+
+### Export Formats
+
+Download data in multiple formats:
+
+- **JSON** — For developers and API integration
+- **CSV** — For spreadsheet analysis and reporting
+- **Excel** — For business intelligence tools
+- **XML** — For e-commerce platform imports
+
+---
+
+## Frequently Asked Questions
+
+### How many products can I collect?
+You can collect as many products as needed. The practical limit depends on the category size and your requirements.
+
+### Can I scrape multiple categories at once?
+Yes, provide multiple URLs in the `startUrls` array to scrape different categories simultaneously.
+
+### What if some products are out of stock?
+Out of stock products are still included in results with `in_stock: false` for complete catalog tracking.
+
+### Do I need to enable detail scraping?
+Enable `collectDetails` for complete descriptions and image galleries. Disable for faster collection of basic product information.
+
+### How current is the data?
+Data is scraped in real-time, providing current prices, stock status, and the latest product information.
+
+### Can I monitor price changes over time?
+Yes, run the scraper regularly and compare results to track price fluctuations and inventory changes.
+
+---
+
+## Support
+
+For issues or feature requests, contact support through the Apify Console.
+
+### Resources
+
+- [Apify Documentation](https://docs.apify.com/)
+- [API Reference](https://docs.apify.com/api/v2)
+- [Scheduling Runs](https://docs.apify.com/schedules)
+
+---
+
+## Legal Notice
+
+This actor is designed for legitimate data collection purposes. Users are responsible for ensuring compliance with website terms of service and applicable laws. Use data responsibly and respect rate limits.

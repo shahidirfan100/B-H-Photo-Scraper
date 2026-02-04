@@ -7,11 +7,11 @@
     "apify": "^3.5.2",
     "crawlee": "^3.15.3",
     "cheerio": "^1.0.0-rc.12",
-    "got-scraping": "^4.1.2",
-    "header-generator": "^2.1.27"
+    "playwright": "1.56.1"
   },
   "scripts": {
     "start": "node src/main.js",
+    "postinstall": "npx playwright install firefox",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint",

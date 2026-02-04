@@ -10,5 +10,8 @@
   "nodeJsVersion": "22",
   "storages": {
     "dataset": "./dataset_schema.json"
+  },
+  "meta": {
+    "generatedBy": "gpt-5-codex"
   }
 }

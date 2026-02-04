@@ -1,18 +1,41 @@
 {
   "actorSpecification": 1,
   "fields": {
-    "name": { "label": "Product name", "format": "text" },
-    "brand": { "label": "Brand", "format": "text" },
-    "price": { "label": "Price", "format": "number" },
-    "currency": { "label": "Currency", "format": "text" },
-    "in_stock": { "label": "In stock", "format": "boolean" },
-    "reviews": { "label": "Reviews", "format": "number" },
-    "featured_image": { "label": "Featured image", "format": "image" },
-    "images": { "label": "Images", "format": "array" },
-    "url": { "label": "URL", "format": "link" },
-    "description_html": {
-      "label": "Description (HTML)",
-      "format": "long-text"
+    "name": {
+      "label": "Product name",
+      "format": "text"
+    },
+    "brand": {
+      "label": "Brand",
+      "format": "text"
+    },
+    "price": {
+      "label": "Price",
+      "format": "number"
+    },
+    "currency": {
+      "label": "Currency",
+      "format": "text"
+    },
+    "in_stock": {
+      "label": "In stock",
+      "format": "boolean"
+    },
+    "reviews": {
+      "label": "Reviews",
+      "format": "number"
+    },
+    "featured_image": {
+      "label": "Featured image",
+      "format": "image"
+    },
+    "images": {
+      "label": "Images",
+      "format": "array"
+    },
+    "url": {
+      "label": "URL",
+      "format": "link"
     }
   },
   "views": {
@@ -29,7 +52,6 @@
           "reviews",
           "featured_image",
           "description_text",
-          "description_html",
           "url"
         ]
       },
