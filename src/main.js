@@ -45,6 +45,14 @@ const normalizeProductUrl = (rawUrl) => {
     }
 };
 
+const createRandomViewport = () => {
+    const widths = [1366, 1440, 1536, 1600, 1680, 1920];
+    const heights = [768, 800, 900, 950, 1024, 1080];
+    const width = widths[Math.floor(Math.random() * widths.length)];
+    const height = heights[Math.floor(Math.random() * heights.length)];
+    return { width, height };
+};
+
 const buildNextPageUrl = (currentUrl, nextPage) => {
     if (!currentUrl || !nextPage) return null;
     try {
@@ -181,6 +189,20 @@ const extractBrand = (item) => {
     );
 };
 
+const detectBlock = async (page) => {
+    try {
+        const title = (await page.title()) || '';
+        if (/just a moment|attention required|cloudflare/i.test(title)) return true;
+    } catch { /* ignore */ }
+
+    try {
+        const html = await page.content();
+        if (/cf-chl|cloudflare|checking your browser|access denied/i.test(html)) return true;
+    } catch { /* ignore */ }
+
+    return false;
+};
+
 // ---------- EXTRACTION LOGIC ----------
 
 const extractFromJsonLd = ($) => {
@@ -302,12 +324,35 @@ Actor.main(async () => {
             launchOptions: { headless: true },
             userAgent: getRandomUserAgent(),
         },
-        maxConcurrency: 2, // Slightly lower concurrency to avoid triggering rate limits
+        useSessionPool: true,
+        persistCookiesPerSession: true,
+        sessionPoolOptions: {
+            maxUsageCount: 5,
+            sessionOptions: {
+                maxErrorScore: 3,
+            },
+        },
+        maxConcurrency: 1, // Max stealth: lower concurrency reduces blocks
         maxRequestRetries: 5, // More retries for transient blocks
         requestHandlerTimeoutSecs: 120, // Longer timeout for slow responses
 
         preNavigationHooks: [
             async ({ page }) => {
+                const viewport = createRandomViewport();
+                await page.setViewportSize(viewport);
+                await page.emulateMedia({ colorScheme: 'light' });
+                await page.setExtraHTTPHeaders({
+                    'accept-language': 'en-US,en;q=0.9',
+                    'upgrade-insecure-requests': '1',
+                });
+                await page.addInitScript(() => {
+                    // Best-effort webdriver masking
+                    try {
+                        Object.defineProperty(navigator, 'webdriver', {
+                            get: () => undefined,
+                        });
+                    } catch { /* ignore */ }
+                });
                 await page.route('**/*', (route) => {
                     const type = route.request().resourceType();
                     // Keep stylesheets to ensure BH sets window.__PRELOADED_DATA.
@@ -319,7 +364,7 @@ Actor.main(async () => {
             },
         ],
 
-        requestHandler: async ({ page, request, crawler }) => {
+        requestHandler: async ({ page, request, crawler, session }) => {
             if (!request) {
                 log.warning('Undefined request object passed to handler');
                 return;
@@ -345,6 +390,11 @@ Actor.main(async () => {
                 log.warning(`Wait for page load failed: ${e.message}`);
             }
 
+            if (await detectBlock(page)) {
+                session?.markBad();
+                throw new Error('Blocked by anti-bot protection');
+            }
+
             // Extract data directly from the window global
             const preloadedData = await page
                 .waitForFunction(() => window.__PRELOADED_DATA, { timeout: 15000 })
@@ -362,6 +412,10 @@ Actor.main(async () => {
 
                 // Fallback: Check if there's any listing items in the DOM anyway
                 const html = await page.content().catch(() => '');
+                if (/cf-chl|cloudflare|checking your browser|access denied/i.test(html)) {
+                    session?.markBad();
+                    throw new Error('Blocked by anti-bot protection');
+                }
                 const $ = cheerio.load(html);
                 const links = findProductLinks($, request.url);
                 log.debug(`DOM Fallback: Found ${links.length} product links but no preloaded data.`);
