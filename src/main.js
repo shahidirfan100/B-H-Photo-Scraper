@@ -133,14 +133,18 @@ const extractListingItemsFromDom = ($, baseUrl) => {
 
         const skuInfo = card.find('[data-selenium="miniProductPageProductSkuInfo"]').text();
 
+        // Try to extract stock status from DOM
+        const stockText = card.find('[data-selenium="miniProductPageBuyBoxStockAvailabilityText"]').text().trim().toUpperCase();
+        const in_stock = stockText.includes('IN STOCK') ? true : (stockText.includes('OUT OF STOCK') || stockText.includes('DISCONTINUED') ? false : null);
+
         items.push({
             name: name || null,
             brand: inferBrandFromName(name),
             price,
             currency: 'USD',
             category: extractCategoryFromUrl(baseUrl),
-            in_stock: null,
-            reviews: null,
+            in_stock,
+            reviews: 0,
             featured_image,
             images: featured_image ? [featured_image] : [],
             description_text: name || null,
@@ -215,15 +219,25 @@ const extractCategoryFromUrl = (pageUrl) => {
 };
 
 const extractCategoryName = (data, pageUrl) => {
-    const direct = pickString(
-        data?.categoryName,
-        pickNameFromObject(data?.category),
-        pickNameFromObject(data?.categoryInfo),
-        pickNameFromObject(data?.categoryData),
-        pickNameFromObject(data?.pageMeta?.category),
-    );
-    if (direct) return direct;
+    // Priority 1: Try categoryName at root level first
+    if (data?.categoryName && typeof data.categoryName === 'string') {
+        const cleaned = data.categoryName.trim();
+        if (cleaned) return cleaned;
+    }
 
+    // Priority 2: Try categoryHeader
+    const categoryHeader = data?.categoryHeader;
+    if (categoryHeader) {
+        const headerName = pickString(
+            categoryHeader.name,
+            categoryHeader.title,
+            categoryHeader.displayName,
+            categoryHeader.label
+        );
+        if (headerName) return headerName;
+    }
+
+    // Priority 3: Try breadcrumbs (most reliable for category path)
     const crumbs =
         data?.breadcrumbs ||
         data?.breadCrumbs ||
@@ -239,10 +253,22 @@ const extractCategoryName = (data, pageUrl) => {
             : null;
 
     if (list && list.length > 0) {
+        // Get the last breadcrumb (most specific category)
         const last = list[list.length - 1];
-        return pickNameFromObject(last);
+        const categoryName = pickNameFromObject(last);
+        if (categoryName) return categoryName;
     }
 
+    // Priority 4: Try other category fields
+    const fallback = pickString(
+        pickNameFromObject(data?.category),
+        pickNameFromObject(data?.categoryInfo),
+        pickNameFromObject(data?.categoryData),
+        pickNameFromObject(data?.pageMeta?.category),
+    );
+    if (fallback) return fallback;
+
+    // Priority 5: Fallback to URL parsing
     return extractCategoryFromUrl(pageUrl);
 };
 
@@ -407,41 +433,87 @@ Actor.main(async () => {
         proxyConfiguration,
         launchContext: {
             launcher: firefox,
-            launchOptions: { headless: true },
+            launchOptions: {
+                headless: true,
+                args: [
+                    '--disable-blink-features=AutomationControlled',
+                ],
+            },
             userAgent: getRandomUserAgent(),
         },
         useSessionPool: true,
         persistCookiesPerSession: true,
         sessionPoolOptions: {
             sessionOptions: {
-                maxUsageCount: 5,
+                maxUsageCount: 15,
                 maxErrorScore: 3,
             },
         },
-        maxConcurrency: 1, // Max stealth: lower concurrency reduces blocks
-        maxRequestRetries: 5, // More retries for transient blocks
-        requestHandlerTimeoutSecs: 120, // Longer timeout for slow responses
+        maxConcurrency: 1, // Lower concurrency for local testing without proxy
+        maxRequestRetries: 3,
+        requestHandlerTimeoutSecs: 90,
 
         preNavigationHooks: [
-            async ({ page }) => {
+            async ({ page, request }) => {
                 const viewport = createRandomViewport();
                 await page.setViewportSize(viewport);
                 await page.emulateMedia({ colorScheme: 'light' });
-                await page.setExtraHTTPHeaders({
+                
+                // Enhanced stealth headers with referer for pagination
+                const headers = {
+                    'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
                     'accept-language': 'en-US,en;q=0.9',
+                    'accept-encoding': 'gzip, deflate, br',
                     'upgrade-insecure-requests': '1',
-                });
+                    'sec-fetch-dest': 'document',
+                    'sec-fetch-mode': 'navigate',
+                    'sec-fetch-site': 'same-origin',
+                    'sec-fetch-user': '?1',
+                    'cache-control': 'max-age=0',
+                };
+                
+                // Add referer for pagination requests
+                if (request.userData?.pageNo && request.userData.pageNo > 1) {
+                    const prevPage = request.userData.pageNo - 1;
+                    if (prevPage === 1) {
+                        // First page doesn't have /pn/ in URL
+                        headers['referer'] = request.url.replace(/\/pn\/\d+\/?$/, '');
+                    } else {
+                        headers['referer'] = buildNextPageUrl(request.url.replace(/\/pn\/\d+\/?$/, ''), prevPage);
+                    }
+                }
+                
+                await page.setExtraHTTPHeaders(headers);
+                
+                // Advanced webdriver masking
                 await page.addInitScript(() => {
-                    // Best-effort webdriver masking
-                    try {
-                        Object.defineProperty(navigator, 'webdriver', {
-                            get: () => undefined,
-                        });
-                    } catch { /* ignore */ }
+                    // Remove webdriver property
+                    Object.defineProperty(navigator, 'webdriver', {
+                        get: () => undefined,
+                    });
+                    
+                    // Mock plugins
+                    Object.defineProperty(navigator, 'plugins', {
+                        get: () => [1, 2, 3, 4, 5],
+                    });
+                    
+                    // Mock languages
+                    Object.defineProperty(navigator, 'languages', {
+                        get: () => ['en-US', 'en'],
+                    });
+                    
+                    // Override permissions
+                    const originalQuery = window.navigator.permissions.query;
+                    window.navigator.permissions.query = (parameters) => (
+                        parameters.name === 'notifications' ?
+                            Promise.resolve({ state: Notification.permission }) :
+                            originalQuery(parameters)
+                    );
                 });
+                
                 await page.route('**/*', (route) => {
                     const type = route.request().resourceType();
-                    // Keep stylesheets to ensure BH sets window.__PRELOADED_DATA.
+                    // Block unnecessary resources for speed
                     if (['image', 'font', 'media'].includes(type)) {
                         return route.abort();
                     }
@@ -464,14 +536,19 @@ Actor.main(async () => {
                 return;
             }
 
-            // Human-like delay
-            const delay = Math.floor(Math.random() * 2000) + 1000;
-            log.debug(`Sleeping for ${delay}ms before processing`);
+            // Optimized human-like delay (longer for pagination)
+            const isFirstPage = pageNo === 1;
+            const delay = isFirstPage 
+                ? Math.floor(Math.random() * 500) + 300
+                : Math.floor(Math.random() * 1500) + 1000;
             await new Promise(r => setTimeout(r, delay));
 
             try {
+                // Wait for DOM and then a bit more for JS to execute
+                await page.waitForLoadState('domcontentloaded', { timeout: 25000 });
                 await page.waitForLoadState('load', { timeout: 30000 });
-                // We don't need networkidle as the data is injected in the HTML or early JS
+                // Additional wait for __PRELOADED_DATA to be set
+                await new Promise(r => setTimeout(r, 2000));
             } catch (e) {
                 log.warning(`Wait for page load failed: ${e.message}`);
             }
@@ -481,19 +558,38 @@ Actor.main(async () => {
                 throw new Error('Blocked by anti-bot protection');
             }
 
-            // Extract data directly from the window global
-            const preloadedData = await page
-                .waitForFunction(() => window.__PRELOADED_DATA, { timeout: 15000 })
-                .then((handle) => handle.jsonValue())
-                .catch(async () => {
+            // Extract data directly from the window global with multiple attempts
+            let preloadedData = null;
+            try {
+                // Method 1: Extract from HTML source (fastest and most reliable)
+                const html = await page.content();
+                const preloadedMatch = html.match(/window\.__PRELOADED_DATA__\s*=\s*({.*?});?\s*<\/script>/s);
+                if (preloadedMatch) {
                     try {
-                        return await page.evaluate(() => window.__PRELOADED_DATA);
-                    } catch {
-                        return null;
+                        preloadedData = JSON.parse(preloadedMatch[1]);
+                        log.debug('Successfully extracted __PRELOADED_DATA from HTML source');
+                    } catch (e) {
+                        log.warning(`Failed to parse __PRELOADED_DATA from HTML: ${e.message}`);
                     }
-                });
+                }
+                
+                // Method 2: Try direct evaluation if method 1 failed
+                if (!preloadedData) {
+                    try {
+                        preloadedData = await page.evaluate(() => window.__PRELOADED_DATA);
+                        if (preloadedData) {
+                            log.debug('Successfully extracted __PRELOADED_DATA via page.evaluate');
+                        }
+                    } catch (e) {
+                        log.debug(`page.evaluate failed: ${e.message}`);
+                    }
+                }
+            } catch (e) {
+                log.warning(`Error extracting __PRELOADED_DATA: ${e.message}`);
+            }
 
             if (!preloadedData || !preloadedData.ListingStore || !preloadedData.ListingStore.response || !preloadedData.ListingStore.response.data) {
+                log.debug(`No preloaded data structure. Has __PRELOADED_DATA: ${!!preloadedData}`);
                 log.warning(`Failed to find preloaded data on ${request.url}. Falling back to DOM check.`);
 
                 // Fallback: Check if there's any listing items in the DOM anyway
@@ -537,6 +633,7 @@ Actor.main(async () => {
 
             const listingData = preloadedData.ListingStore.response.data || {};
             const items = listingData.items || [];
+            
             const listingCategory = extractCategoryName(listingData, request.url);
             const pageNumber = Number(listingData.pageNumber || pageNo) || pageNo;
             const itemsPerPage = Number(listingData.itemsPerPage || items.length) || items.length || 0;
@@ -548,20 +645,45 @@ Actor.main(async () => {
             for (const item of items) {
                 if (saved >= RESULTS_WANTED) break;
 
+                // Enhanced image extraction - try multiple sources
+                const allImages = [];
+                if (item.mainImage?.detail?.url) allImages.push(item.mainImage.detail.url);
+                if (item.mainImage?.thumbnail?.url) allImages.push(item.mainImage.thumbnail.url);
+                if (item.mainImage?.medium?.url) allImages.push(item.mainImage.medium.url);
+                if (item.images && Array.isArray(item.images)) {
+                    item.images.forEach(img => {
+                        if (img?.detail?.url) allImages.push(img.detail.url);
+                        if (img?.url) allImages.push(img.url);
+                    });
+                }
+                const uniqueImages = [...new Set(allImages.filter(Boolean))];
+
+                // Enhanced stock status - B&H uses stockInfo.status
+                // Possible values: "IN_STOCK", "OUT_OF_STOCK", "BACKORDERED", "PREORDER", "DISCONTINUED"
+                // Note: "IN_STOCK" might still show "Temporarily Out of Stock" in statusMessage
+                const stockStatus = item.stockInfo?.status || item.availabilityInfo?.status || item.availability?.status || '';
+                const stockMessage = (item.stockInfo?.statusMessage || '').toUpperCase();
+                
+                // Consider item in stock only if status is "IN_STOCK" AND message doesn't indicate unavailability
+                const in_stock = stockStatus === 'IN_STOCK' && 
+                                 !stockMessage.includes('OUT OF STOCK') && 
+                                 !stockMessage.includes('DISCONTINUED') &&
+                                 !stockMessage.includes('UNAVAILABLE');
+
                 const product = {
-                    name: item.core?.shortDescription || item.core?.brandSeriesModel || null,
+                    name: item.core?.shortDescription || item.core?.brandSeriesModel || item.name || null,
                     brand: extractBrand(item),
                     price: item.priceInfo?.price ? Number(item.priceInfo.price) : null,
                     currency: item.priceInfo?.currencyCode || 'USD',
                     category: listingCategory,
-                    in_stock: item.availabilityInfo?.status === 'IN_STOCK',
-                    reviews: item.reviewInfo?.reviewCount ? Number(item.reviewInfo.reviewCount) : 0,
-                    featured_image: item.mainImage?.detail?.url || null,
-                    images: item.mainImage?.detail?.url ? [item.mainImage.detail.url] : [],
-                    description_text: item.core?.shortDescription || null,
+                    in_stock,
+                    reviews: item.reviewInfo?.reviewCount ? Number(item.reviewInfo.reviewCount) : (item.reviewCount ? Number(item.reviewCount) : 0),
+                    featured_image: uniqueImages[0] || null,
+                    images: uniqueImages,
+                    description_text: item.core?.shortDescription || item.description || null,
                     url: item.core?.detailsUrl ? toAbs(item.core.detailsUrl, request.url) : null,
-                    sku: item.itemKey?.skuNo || null,
-                    bhId: item.core?.itemCode || null,
+                    sku: item.itemKey?.skuNo || item.sku || null,
+                    bhId: item.core?.itemCode || item.itemCode || item.bhId || null,
                     _source: 'bhphotovideo.com'
                 };
 

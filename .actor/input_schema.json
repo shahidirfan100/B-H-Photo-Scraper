@@ -35,10 +35,7 @@
       "description": "Use Apify Proxy (residential recommended for B&H Photo).",
       "editor": "proxy",
       "default": {
-        "useApifyProxy": true,
-        "apifyProxyGroups": [
-          "RESIDENTIAL"
-        ]
+        "useApifyProxy": false
       }
     }
   },
