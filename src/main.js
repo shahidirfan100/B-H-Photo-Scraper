@@ -327,8 +327,8 @@ Actor.main(async () => {
         useSessionPool: true,
         persistCookiesPerSession: true,
         sessionPoolOptions: {
-            maxUsageCount: 5,
             sessionOptions: {
+                maxUsageCount: 5,
                 maxErrorScore: 3,
             },
         },
