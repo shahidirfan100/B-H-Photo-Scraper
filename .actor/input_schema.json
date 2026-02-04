@@ -1,6 +1,6 @@
 {
   "title": "B&H Photo Scraper",
-  "description": "Scrape products from B&H Photo using listing pages. Provide a direct product or category URL (`url` or `startUrls`). Actor paginates listing results.",
+  "description": "Scrape products from B&H Photo using listing pages. Provide direct URLs via `startUrls`. Actor paginates listing results.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
@@ -12,13 +12,6 @@
         "type": "string"
       },
       "editor": "stringList"
-    },
-    "url": {
-      "title": "Product or Category URL",
-      "type": "string",
-      "description": "Direct URL of a product or category on B&H Photo. For product pages provide a URL like: https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html",
-      "editor": "textfield",
-      "prefill": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282"
     },
     "results_wanted": {
       "title": "Maximum number of products",
