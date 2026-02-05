@@ -70,8 +70,20 @@ const buildNextPageUrl = (currentUrl, nextPage) => {
 
 const normalizeImageUrl = (src, baseUrl) => {
     if (!src || typeof src !== 'string') return null;
+
+    // Handle Cloudflare CDN prefix (e.g., /cdn-cgi/image/fit=scale-down,width=345/https://...)
+    if (src.includes('/cdn-cgi/image/')) {
+        const httpsIndex = src.indexOf('https://');
+        if (httpsIndex > 0) {
+            return src.slice(httpsIndex);
+        }
+    }
+
+    // Handle URLs that already start with http
     const httpIdx = src.indexOf('http');
     if (httpIdx >= 0) return src.slice(httpIdx);
+
+    // Handle relative URLs
     return toAbs(src, baseUrl);
 };
 
@@ -125,9 +137,20 @@ const extractListingItemsFromDom = ($, baseUrl) => {
             || card.find('[data-selenium="miniProductPageImg"]').attr('data-src')
             || card.find('img[data-selenium="miniProductPageImg"]').attr('data-original')
             || card.find('img').first().attr('src')
-            || card.find('img').first().attr('data-src');
+            || card.find('img').first().attr('data-src')
+            || card.find('source').first().attr('srcset');
 
-        const featured_image = normalizeImageUrl(imgSrc, baseUrl);
+        let featured_image = normalizeImageUrl(imgSrc, baseUrl);
+
+        // Fallback: Check for generic image inside the card if specific selectors failed
+        if (!featured_image) {
+            const genericImg = card.find('img').filter((i, el) => {
+                const src = $(el).attr('src') || $(el).attr('data-src');
+                return src && src.includes('images');
+            }).first();
+            const genericSrc = genericImg.attr('src') || genericImg.attr('data-src');
+            featured_image = normalizeImageUrl(genericSrc, baseUrl);
+        }
 
         // Collect all image variations
         const allImages = [];
@@ -479,7 +502,9 @@ Actor.main(async () => {
                 headless: true,
                 args: [
                     '--disable-blink-features=AutomationControlled',
+                    '--ignore-certificate-errors',
                 ],
+                ignoreHTTPSErrors: true,
             },
             userAgent: getRandomUserAgent(),
         },
@@ -491,9 +516,10 @@ Actor.main(async () => {
                 maxErrorScore: 3,
             },
         },
-        maxConcurrency: 1, // Lower concurrency for local testing without proxy
+        maxConcurrency: 3, // Safe concurrency to avoid blocking
         maxRequestRetries: 3,
-        requestHandlerTimeoutSecs: 90,
+        requestHandlerTimeoutSecs: 180,
+        navigationTimeoutSecs: 60,
 
         preNavigationHooks: [
             async ({ page, request }) => {
@@ -556,7 +582,7 @@ Actor.main(async () => {
                 await page.route('**/*', (route) => {
                     const type = route.request().resourceType();
                     // Block unnecessary resources for speed
-                    if (['image', 'font', 'media'].includes(type)) {
+                    if (['image', 'font', 'media', 'stylesheet'].includes(type)) {
                         return route.abort();
                     }
                     return route.continue();
@@ -587,10 +613,9 @@ Actor.main(async () => {
 
             try {
                 // Wait for DOM and then a bit more for JS to execute
-                await page.waitForLoadState('domcontentloaded', { timeout: 25000 });
-                await page.waitForLoadState('load', { timeout: 30000 });
-                // Additional wait for __PRELOADED_DATA to be set
-                await new Promise(r => setTimeout(r, 2000));
+                await page.waitForLoadState('domcontentloaded', { timeout: 30000 });
+                // Additional short wait for __PRELOADED_DATA to be set
+                await new Promise(r => setTimeout(r, 500));
             } catch (e) {
                 log.warning(`Wait for page load failed: ${e.message}`);
             }
@@ -618,7 +643,11 @@ Actor.main(async () => {
                     const preloadedMatch = html.match(pattern);
                     if (preloadedMatch) {
                         try {
-                            preloadedData = JSON.parse(preloadedMatch[1]);
+                            // Clean up potential trailing semicolons or JS syntax
+                            let jsonStr = preloadedMatch[1].trim();
+                            if (jsonStr.endsWith(';')) jsonStr = jsonStr.slice(0, -1);
+
+                            preloadedData = JSON.parse(jsonStr);
                             log.debug('Successfully extracted __PRELOADED_DATA from HTML source');
                             break;
                         } catch (e) {
@@ -641,6 +670,18 @@ Actor.main(async () => {
                 }
             } catch (e) {
                 log.warning(`Error extracting __PRELOADED_DATA: ${e.message}`);
+            }
+
+            // Retry logic for preloaded data if not found (sometimes it's injected late)
+            if (!preloadedData) {
+                try {
+                    // small poll
+                    for (let i = 0; i < 3; i++) {
+                        preloadedData = await page.evaluate(() => window.__PRELOADED_DATA);
+                        if (preloadedData) break;
+                        await new Promise(r => setTimeout(r, 200));
+                    }
+                } catch (e) { }
             }
 
             if (!preloadedData || !preloadedData.ListingStore || !preloadedData.ListingStore.response || !preloadedData.ListingStore.response.data) {
