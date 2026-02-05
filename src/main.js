@@ -128,7 +128,7 @@ const extractListingItemsFromDom = ($, baseUrl) => {
             || card.find('img').first().attr('data-src');
 
         const featured_image = normalizeImageUrl(imgSrc, baseUrl);
-        
+
         // Collect all image variations
         const allImages = [];
         if (featured_image) allImages.push(featured_image);
@@ -157,7 +157,7 @@ const extractListingItemsFromDom = ($, baseUrl) => {
             card.find('[class*="stock"]').text() ||
             ''
         ).trim().toUpperCase();
-        
+
         if (stockText) {
             if (stockText.includes('IN STOCK') && !stockText.includes('OUT OF STOCK')) {
                 in_stock = true;
@@ -256,6 +256,11 @@ const extractCategoryFromUrl = (pageUrl) => {
 };
 
 const extractCategoryName = (data, pageUrl) => {
+    // Priority 0: Check mainCategory (new B&H structure)
+    if (data?.mainCategory?.name) {
+        return data.mainCategory.name.trim();
+    }
+
     // Priority 1: Try categoryName at root level first
     if (data?.categoryName && typeof data.categoryName === 'string') {
         const cleaned = data.categoryName.trim();
@@ -495,7 +500,7 @@ Actor.main(async () => {
                 const viewport = createRandomViewport();
                 await page.setViewportSize(viewport);
                 await page.emulateMedia({ colorScheme: 'light' });
-                
+
                 // Enhanced stealth headers with referer for pagination
                 const headers = {
                     'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
@@ -508,7 +513,7 @@ Actor.main(async () => {
                     'sec-fetch-user': '?1',
                     'cache-control': 'max-age=0',
                 };
-                
+
                 // Add referer for pagination requests
                 if (request.userData?.pageNo && request.userData.pageNo > 1) {
                     const prevPage = request.userData.pageNo - 1;
@@ -519,26 +524,26 @@ Actor.main(async () => {
                         headers['referer'] = buildNextPageUrl(request.url.replace(/\/pn\/\d+\/?$/, ''), prevPage);
                     }
                 }
-                
+
                 await page.setExtraHTTPHeaders(headers);
-                
+
                 // Advanced webdriver masking
                 await page.addInitScript(() => {
                     // Remove webdriver property
                     Object.defineProperty(navigator, 'webdriver', {
                         get: () => undefined,
                     });
-                    
+
                     // Mock plugins
                     Object.defineProperty(navigator, 'plugins', {
                         get: () => [1, 2, 3, 4, 5],
                     });
-                    
+
                     // Mock languages
                     Object.defineProperty(navigator, 'languages', {
                         get: () => ['en-US', 'en'],
                     });
-                    
+
                     // Override permissions
                     const originalQuery = window.navigator.permissions.query;
                     window.navigator.permissions.query = (parameters) => (
@@ -547,7 +552,7 @@ Actor.main(async () => {
                             originalQuery(parameters)
                     );
                 });
-                
+
                 await page.route('**/*', (route) => {
                     const type = route.request().resourceType();
                     // Block unnecessary resources for speed
@@ -575,7 +580,7 @@ Actor.main(async () => {
 
             // Optimized human-like delay (longer for pagination)
             const isFirstPage = pageNo === 1;
-            const delay = isFirstPage 
+            const delay = isFirstPage
                 ? Math.floor(Math.random() * 500) + 300
                 : Math.floor(Math.random() * 1500) + 1000;
             await new Promise(r => setTimeout(r, delay));
@@ -601,14 +606,14 @@ Actor.main(async () => {
             try {
                 // Method 1: Extract from HTML source (fastest and most reliable)
                 html = await page.content();
-                
+
                 // Try multiple regex patterns to match __PRELOADED_DATA
                 const patterns = [
                     /window\.__PRELOADED_DATA__\s*=\s*({[^;]*});/s,
                     /window\.__PRELOADED_DATA__\s*=\s*({.*?})\s*;/s,
                     /__PRELOADED_DATA__\s*=\s*({[^;]*});/s,
                 ];
-                
+
                 for (const pattern of patterns) {
                     const preloadedMatch = html.match(pattern);
                     if (preloadedMatch) {
@@ -622,7 +627,7 @@ Actor.main(async () => {
                         }
                     }
                 }
-                
+
                 // Method 2: Try direct evaluation if method 1 failed
                 if (!preloadedData) {
                     try {
@@ -644,7 +649,7 @@ Actor.main(async () => {
 
                 // Use already fetched HTML or get it if not available
                 if (!html) html = await page.content().catch(() => '');
-                
+
                 // Fallback: Check if there's any listing items in the DOM anyway
                 if (/cf-chl|cloudflare|checking your browser|access denied/i.test(html)) {
                     session?.markBad();
@@ -685,7 +690,7 @@ Actor.main(async () => {
 
             const listingData = preloadedData.ListingStore.response.data || {};
             const items = listingData.items || [];
-            
+
             const listingCategory = extractCategoryName(listingData, request.url);
             const pageNumber = Number(listingData.pageNumber || pageNo) || pageNo;
             const itemsPerPage = Number(listingData.itemsPerPage || items.length) || items.length || 0;
@@ -697,17 +702,35 @@ Actor.main(async () => {
             for (const item of items) {
                 if (saved >= RESULTS_WANTED) break;
 
-                // Enhanced image extraction - try multiple sources
+                // Enhanced image extraction - try multiple sources and formats
                 const allImages = [];
-                if (item.mainImage?.detail?.url) allImages.push(item.mainImage.detail.url);
-                if (item.mainImage?.thumbnail?.url) allImages.push(item.mainImage.thumbnail.url);
-                if (item.mainImage?.medium?.url) allImages.push(item.mainImage.medium.url);
-                if (item.images && Array.isArray(item.images)) {
-                    item.images.forEach(img => {
-                        if (img?.detail?.url) allImages.push(img.detail.url);
-                        if (img?.url) allImages.push(img.url);
-                    });
+
+                // Helper to add image from various possible structures
+                const addImage = (img) => {
+                    if (!img) return;
+                    if (typeof img === 'string') {
+                        if (img.startsWith('http')) allImages.push(img);
+                        return;
+                    }
+                    if (typeof img === 'object') {
+                        if (img.url) allImages.push(img.url);
+                        if (img.detail?.url) allImages.push(img.detail.url);
+                        if (img.thumbnail?.url) allImages.push(img.thumbnail.url);
+                        if (img.medium?.url) allImages.push(img.medium.url);
+                    }
+                };
+
+                // Check common fields
+                addImage(item.mainImage);
+                addImage(item.image);
+                addImage(item.core?.image);
+                addImage(item.core?.productImage);
+
+                // Check array fields
+                if (Array.isArray(item.images)) {
+                    item.images.forEach(addImage);
                 }
+
                 const uniqueImages = [...new Set(allImages.filter(Boolean))];
 
                 // Enhanced stock status - B&H uses stockInfo.status
@@ -715,12 +738,13 @@ Actor.main(async () => {
                 // Note: "IN_STOCK" might still show "Temporarily Out of Stock" in statusMessage
                 const stockStatus = item.stockInfo?.status || item.availabilityInfo?.status || item.availability?.status || '';
                 const stockMessage = (item.stockInfo?.statusMessage || '').toUpperCase();
-                
-                // Consider item in stock only if status is "IN_STOCK" AND message doesn't indicate unavailability
-                const in_stock = stockStatus === 'IN_STOCK' && 
-                                 !stockMessage.includes('OUT OF STOCK') && 
-                                 !stockMessage.includes('DISCONTINUED') &&
-                                 !stockMessage.includes('UNAVAILABLE');
+
+                // Consider item in stock if status is "IN_STOCK".
+                // B&H often marks items as "Temporarily Out of Stock" in the message but "IN_STOCK" in status, meaning they are orderable.
+                // We only mark as false if it is explicitly unavailable or discontinued preventing purchase.
+                const in_stock = stockStatus === 'IN_STOCK' &&
+                    !stockMessage.includes('DISCONTINUED') &&
+                    !stockMessage.includes('Not Available');
 
                 const product = {
                     name: item.core?.shortDescription || item.core?.brandSeriesModel || item.name || null,
