@@ -849,19 +849,59 @@ Actor.main(async () => {
                     brand: extractBrand(item),
                     price: item.priceInfo?.price ? Number(item.priceInfo.price) : null,
                     currency: item.priceInfo?.currencyCode || 'USD',
+                    price_strikethrough: item.priceInfo?.strikethroughPrice ? Number(item.priceInfo.strikethroughPrice) : null,
+                    price_grayed: item.priceInfo?.grayedOutPrice ? Number(item.priceInfo.grayedOutPrice) : null,
+                    price_currency_display: item.priceInfo?.currencyPrice || null,
+                    price_savings: item.priceInfo?.savings || null,
+                    price_map_message: item.priceInfo?.mapMessage || null,
                     category: listingCategory,
+                    category_path: Array.isArray(item.categoryInfo?.primaryCategoryPath)
+                        ? item.categoryInfo.primaryCategoryPath.map((c) => ({
+                            id: c?.id ?? null,
+                            name: c?.name ?? null,
+                            url: c?.url ? toAbs(c.url, request.url) : null,
+                        }))
+                        : null,
                     in_stock,
                     reviews: item.reviewInfo?.reviewCount
                         ? Number(item.reviewInfo.reviewCount)
                         : (item.reviewsStats?.reviewCount
                             ? Number(item.reviewsStats.reviewCount)
                             : (item.reviewCount ? Number(item.reviewCount) : 0)),
+                    rating: item.reviewsStats?.reviewRating ? Number(item.reviewsStats.reviewRating) : null,
                     featured_image: uniqueImages[0] || null,
                     images: uniqueImages,
                     description_text: item.core?.shortDescription || item.description || null,
                     url: item.core?.detailsUrl ? normalizeProductUrl(toAbs(item.core.detailsUrl, request.url)) : null,
+                    bitly_url: item.core?.bitlyUrl ? toAbs(item.core.bitlyUrl, request.url) : null,
                     sku: item.itemKey?.skuNo || item.sku || null,
                     bhId: item.core?.itemCode || item.itemCode || item.bhId || null,
+                    mpn: item.core?.manufacturerCatalogNumber || null,
+                    brand_series_model: item.core?.brandSeriesModel || null,
+                    is_download: item.core?.isDownload ?? null,
+                    is_bh_kit: item.core?.isBHKit ?? null,
+                    is_j_kit: item.core?.isJKit ?? null,
+                    is_gift_card: item.core?.isGiftCard ?? null,
+                    is_mfr_bundle: item.core?.isMfrBundle ?? null,
+                    has_essential_kits: item.core?.hasEssentialKits ?? null,
+                    is_used: item.core?.isUsed ?? null,
+                    quantity: item.quantityInfo || null,
+                    buying_options: item.buyingOptions || null,
+                    promotions: item.promotions || null,
+                    rebates: item.rebates || null,
+                    flags: item.flags || null,
+                    condition_flags: item.conditionFlags || null,
+                    notes: item.notesInfo || null,
+                    selling_points: Array.isArray(item.sellingPoints)
+                        ? item.sellingPoints.map((p) => p?.description).filter(Boolean)
+                        : null,
+                    shipping: item.shippingInfo || null,
+                    stock_status: item.stockInfo?.status || null,
+                    stock_message: item.stockInfo?.statusMessage || null,
+                    stock_description: item.stockInfo?.statusDescription || null,
+                    store_info: item.storeInfo || null,
+                    leasing: item.leasing || null,
+                    financing: item.financing || null,
                     _source: 'bhphotovideo.com'
                 };
 
