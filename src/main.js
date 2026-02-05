@@ -33,6 +33,48 @@ const toAbs = (href, base) => {
     }
 };
 
+const decodeHtmlEntities = (value) => {
+    if (!value || typeof value !== 'string') return value;
+    return value
+        .replace(/&quot;/g, '"')
+        .replace(/&#34;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>');
+};
+
+const extractPreloadedDataFromHtml = (html) => {
+    if (!html || typeof html !== 'string') return null;
+
+    // B&H embeds JSON in a data attribute on .bh-preloaded-data
+    const attrMatch = html.match(/class=["']bh-preloaded-data["'][^>]*data-data=(["'])([\s\S]*?)\1/i);
+    if (attrMatch?.[2]) {
+        try {
+            const decoded = decodeHtmlEntities(attrMatch[2]);
+            return JSON.parse(decoded);
+        } catch { /* ignore */ }
+    }
+
+    // Legacy fallbacks: window globals
+    const patterns = [
+        /window\.__PRELOADED_DATA__\s*=\s*({[\s\S]*?})\s*;/,
+        /window\.__PRELOADED_STATE__\s*=\s*({[\s\S]*?})\s*;/,
+        /window\.__INITIAL_STATE__\s*=\s*({[\s\S]*?})\s*;/,
+    ];
+
+    for (const pattern of patterns) {
+        const match = html.match(pattern);
+        if (match?.[1]) {
+            try {
+                return JSON.parse(match[1]);
+            } catch { /* ignore */ }
+        }
+    }
+
+    return null;
+};
+
 const normalizeProductUrl = (rawUrl) => {
     if (!rawUrl || typeof rawUrl !== 'string') return null;
     try {
@@ -68,23 +110,34 @@ const buildNextPageUrl = (currentUrl, nextPage) => {
     }
 };
 
+const pickFromSrcset = (srcset) => {
+    if (!srcset || typeof srcset !== 'string') return null;
+    if (srcset.includes(',')) {
+        const last = srcset.split(',').pop()?.trim();
+        return last ? last.split(' ')[0] : null;
+    }
+    if (srcset.includes(' ')) return srcset.trim().split(' ')[0];
+    return srcset.trim();
+};
+
 const normalizeImageUrl = (src, baseUrl) => {
     if (!src || typeof src !== 'string') return null;
+    const normalizedSrc = pickFromSrcset(src) || src;
 
     // Handle Cloudflare CDN prefix (e.g., /cdn-cgi/image/fit=scale-down,width=345/https://...)
-    if (src.includes('/cdn-cgi/image/')) {
-        const httpsIndex = src.indexOf('https://');
+    if (normalizedSrc.includes('/cdn-cgi/image/')) {
+        const httpsIndex = normalizedSrc.indexOf('https://');
         if (httpsIndex > 0) {
-            return src.slice(httpsIndex);
+            return normalizedSrc.slice(httpsIndex);
         }
     }
 
     // Handle URLs that already start with http
-    const httpIdx = src.indexOf('http');
-    if (httpIdx >= 0) return src.slice(httpIdx);
+    const httpIdx = normalizedSrc.indexOf('http');
+    if (httpIdx >= 0) return normalizedSrc.slice(httpIdx);
 
     // Handle relative URLs
-    return toAbs(src, baseUrl);
+    return toAbs(normalizedSrc, baseUrl);
 };
 
 const parsePriceParts = (whole, fraction) => {
@@ -106,6 +159,48 @@ const parseSkuFromUrl = (url) => {
     if (!url) return null;
     const match = String(url).match(/\/c\/product\/(\d+)-/i);
     return match ? Number(match[1]) : null;
+};
+
+const pushImageUrl = (collector, url, baseUrl) => {
+    const normalized = normalizeImageUrl(url, baseUrl);
+    if (normalized) collector.push(normalized);
+};
+
+const addImageVariant = (collector, img, baseUrl) => {
+    if (!img) return;
+
+    if (Array.isArray(img)) {
+        img.forEach((entry) => addImageVariant(collector, entry, baseUrl));
+        return;
+    }
+
+    if (typeof img === 'string') {
+        pushImageUrl(collector, img, baseUrl);
+        return;
+    }
+
+    if (typeof img === 'object') {
+        // If this object wraps nested images, unpack them
+        if (Array.isArray(img.images)) {
+            img.images.forEach((entry) => addImageVariant(collector, entry, baseUrl));
+        }
+
+        const ordered = [
+            img.seo?.url,
+            img.detail?.url,
+            img.default?.url,
+            img.medium?.url,
+            img.listing?.url,
+            img.thumbnail?.url,
+            img.url,
+        ];
+
+        ordered.forEach((entry) => pushImageUrl(collector, entry, baseUrl));
+
+        if (Array.isArray(img.largeImages)) {
+            img.largeImages.forEach((entry) => addImageVariant(collector, entry, baseUrl));
+        }
+    }
 };
 
 const extractListingItemsFromDom = ($, baseUrl) => {
@@ -625,63 +720,42 @@ Actor.main(async () => {
                 throw new Error('Blocked by anti-bot protection');
             }
 
-            // Extract data directly from the window global with multiple attempts
+            // Extract data directly from preloaded DOM payloads
             let preloadedData = null;
             let html = '';
             try {
-                // Method 1: Extract from HTML source (fastest and most reliable)
-                html = await page.content();
-
-                // Try multiple regex patterns to match __PRELOADED_DATA
-                const patterns = [
-                    /window\.__PRELOADED_DATA__\s*=\s*({[^;]*});/s,
-                    /window\.__PRELOADED_DATA__\s*=\s*({.*?})\s*;/s,
-                    /__PRELOADED_DATA__\s*=\s*({[^;]*});/s,
-                ];
-
-                for (const pattern of patterns) {
-                    const preloadedMatch = html.match(pattern);
-                    if (preloadedMatch) {
-                        try {
-                            // Clean up potential trailing semicolons or JS syntax
-                            let jsonStr = preloadedMatch[1].trim();
-                            if (jsonStr.endsWith(';')) jsonStr = jsonStr.slice(0, -1);
-
-                            preloadedData = JSON.parse(jsonStr);
-                            log.debug('Successfully extracted __PRELOADED_DATA from HTML source');
-                            break;
-                        } catch (e) {
-                            log.debug(`Failed to parse with pattern: ${e.message}`);
-                            continue;
-                        }
-                    }
-                }
-
-                // Method 2: Try direct evaluation if method 1 failed
-                if (!preloadedData) {
+                preloadedData = await page.evaluate(() => {
+                    const el = document.querySelector('.bh-preloaded-data');
+                    if (!el) return null;
                     try {
-                        preloadedData = await page.evaluate(() => window.__PRELOADED_DATA);
-                        if (preloadedData) {
-                            log.debug('Successfully extracted __PRELOADED_DATA via page.evaluate');
-                        }
-                    } catch (e) {
-                        log.debug(`page.evaluate failed: ${e.message}`);
+                        return JSON.parse(el.getAttribute('data-data'));
+                    } catch {
+                        return null;
                     }
-                }
+                });
+                if (preloadedData) log.debug('Found preloaded data in .bh-preloaded-data');
             } catch (e) {
-                log.warning(`Error extracting __PRELOADED_DATA: ${e.message}`);
+                log.debug(`Preloaded data evaluation failed: ${e.message}`);
             }
 
-            // Retry logic for preloaded data if not found (sometimes it's injected late)
+            // Fallback: parse HTML for embedded data or legacy globals
+            try {
+                html = await page.content();
+                if (!preloadedData && html) {
+                    preloadedData = extractPreloadedDataFromHtml(html);
+                    if (preloadedData) log.debug('Extracted preloaded data from HTML source');
+                }
+            } catch (e) {
+                log.warning(`Error reading HTML for preloaded data: ${e.message}`);
+            }
+
+            // Final fallback: window globals (legacy)
             if (!preloadedData) {
                 try {
-                    // small poll
-                    for (let i = 0; i < 3; i++) {
-                        preloadedData = await page.evaluate(() => window.__PRELOADED_DATA);
-                        if (preloadedData) break;
-                        await new Promise(r => setTimeout(r, 200));
-                    }
-                } catch (e) { }
+                    preloadedData = await page.evaluate(() =>
+                        window.__PRELOADED_DATA__ || window.__PRELOADED_STATE__ || window.__INITIAL_STATE__,
+                    );
+                } catch { /* ignore */ }
             }
 
             if (!preloadedData || !preloadedData.ListingStore || !preloadedData.ListingStore.response || !preloadedData.ListingStore.response.data) {
@@ -743,34 +817,14 @@ Actor.main(async () => {
             for (const item of items) {
                 if (saved >= RESULTS_WANTED) break;
 
-                // Enhanced image extraction - try multiple sources and formats
+                // Enhanced image extraction - include all resolutions and fallbacks
                 const allImages = [];
-
-                // Helper to add image from various possible structures
-                const addImage = (img) => {
-                    if (!img) return;
-                    if (typeof img === 'string') {
-                        if (img.startsWith('http')) allImages.push(img);
-                        return;
-                    }
-                    if (typeof img === 'object') {
-                        if (img.url) allImages.push(img.url);
-                        if (img.detail?.url) allImages.push(img.detail.url);
-                        if (img.thumbnail?.url) allImages.push(img.thumbnail.url);
-                        if (img.medium?.url) allImages.push(img.medium.url);
-                    }
-                };
-
-                // Check common fields
-                addImage(item.mainImage);
-                addImage(item.image);
-                addImage(item.core?.image);
-                addImage(item.core?.productImage);
-
-                // Check array fields
-                if (Array.isArray(item.images)) {
-                    item.images.forEach(addImage);
-                }
+                addImageVariant(allImages, item.mainImage, request.url);
+                addImageVariant(allImages, item.image, request.url);
+                addImageVariant(allImages, item.core?.image, request.url);
+                addImageVariant(allImages, item.core?.productImage, request.url);
+                addImageVariant(allImages, item.images, request.url);
+                addImageVariant(allImages, item.imageInfo?.images, request.url);
 
                 const uniqueImages = [...new Set(allImages.filter(Boolean))];
 
@@ -780,12 +834,15 @@ Actor.main(async () => {
                 const stockStatus = item.stockInfo?.status || item.availabilityInfo?.status || item.availability?.status || '';
                 const stockMessage = (item.stockInfo?.statusMessage || '').toUpperCase();
 
-                // Consider item in stock if status is "IN_STOCK".
-                // B&H often marks items as "Temporarily Out of Stock" in the message but "IN_STOCK" in status, meaning they are orderable.
-                // We only mark as false if it is explicitly unavailable or discontinued preventing purchase.
-                const in_stock = stockStatus === 'IN_STOCK' &&
-                    !stockMessage.includes('DISCONTINUED') &&
-                    !stockMessage.includes('Not Available');
+                // Determine stock status conservatively
+                let in_stock = null;
+                if (stockStatus) {
+                    if (stockStatus === 'IN_STOCK') {
+                        in_stock = !stockMessage.includes('DISCONTINUED') && !stockMessage.includes('NOT AVAILABLE');
+                    } else if (['OUT_OF_STOCK', 'DISCONTINUED', 'NOT_AVAILABLE'].includes(stockStatus)) {
+                        in_stock = false;
+                    }
+                }
 
                 const product = {
                     name: item.core?.shortDescription || item.core?.brandSeriesModel || item.name || null,
@@ -794,11 +851,15 @@ Actor.main(async () => {
                     currency: item.priceInfo?.currencyCode || 'USD',
                     category: listingCategory,
                     in_stock,
-                    reviews: item.reviewInfo?.reviewCount ? Number(item.reviewInfo.reviewCount) : (item.reviewCount ? Number(item.reviewCount) : 0),
+                    reviews: item.reviewInfo?.reviewCount
+                        ? Number(item.reviewInfo.reviewCount)
+                        : (item.reviewsStats?.reviewCount
+                            ? Number(item.reviewsStats.reviewCount)
+                            : (item.reviewCount ? Number(item.reviewCount) : 0)),
                     featured_image: uniqueImages[0] || null,
                     images: uniqueImages,
                     description_text: item.core?.shortDescription || item.description || null,
-                    url: item.core?.detailsUrl ? toAbs(item.core.detailsUrl, request.url) : null,
+                    url: item.core?.detailsUrl ? normalizeProductUrl(toAbs(item.core.detailsUrl, request.url)) : null,
                     sku: item.itemKey?.skuNo || item.sku || null,
                     bhId: item.core?.itemCode || item.itemCode || item.bhId || null,
                     _source: 'bhphotovideo.com'
