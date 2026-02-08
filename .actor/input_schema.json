@@ -8,6 +8,7 @@
       "title": "Start URL",
       "type": "string",
       "description": "B&H Photo URL to start scraping from.",
+      "default": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282",
       "prefill": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282",
       "editor": "textfield"
     },
