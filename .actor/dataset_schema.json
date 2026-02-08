@@ -21,6 +21,10 @@
       "label": "In stock",
       "format": "boolean"
     },
+    "stock_availability": {
+      "label": "Stock availability",
+      "format": "text"
+    },
     "reviews": {
       "label": "Reviews",
       "format": "number"
@@ -49,6 +53,7 @@
           "currency",
           "category",
           "in_stock",
+          "stock_availability",
           "reviews",
           "featured_image",
           "description_text",
@@ -81,6 +86,10 @@
           "in_stock": {
             "label": "In Stock",
             "format": "boolean"
+          },
+          "stock_availability": {
+            "label": "Stock Availability",
+            "format": "text"
           },
           "reviews": {
             "label": "Reviews",

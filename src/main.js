@@ -161,6 +161,113 @@ const parseSkuFromUrl = (url) => {
     return match ? Number(match[1]) : null;
 };
 
+const normalizeStockToken = (value) => {
+    if (!value || typeof value !== 'string') return '';
+    return value
+        .trim()
+        .toUpperCase()
+        .replace(/[^\w\s-]/g, '')
+        .replace(/[\s-]+/g, '_');
+};
+
+const normalizeStockText = (value) => {
+    if (!value || typeof value !== 'string') return '';
+    return value
+        .toUpperCase()
+        .replace(/[-_]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+};
+
+const textIncludesAny = (text, patterns) => patterns.some((pattern) => text.includes(pattern));
+
+const stockStateToInStock = (stockAvailability) => {
+    if (!stockAvailability) return null;
+    if (['in_stock', 'limited_stock'].includes(stockAvailability)) return true;
+    if (['out_of_stock', 'discontinued', 'coming_soon', 'preorder', 'backorder', 'special_order'].includes(stockAvailability)) return false;
+    return null;
+};
+
+const resolveStockAvailability = ({
+    status,
+    message,
+    description,
+    inStockFlag,
+    fallbackText,
+} = {}) => {
+    const normalizedStatus = normalizeStockToken(status);
+    const normalizedText = normalizeStockText(
+        [message, description, fallbackText].filter(Boolean).join(' | '),
+    );
+
+    // Prefer explicit message/description, because B&H can report IN_STOCK with a contradictory status message.
+    if (normalizedText) {
+        if (textIncludesAny(normalizedText, ['DISCONTINUED', 'NO LONGER AVAILABLE'])) {
+            return { stock_availability: 'discontinued', in_stock: false };
+        }
+        if (textIncludesAny(normalizedText, ['COMING SOON', 'ARRIVING SOON', 'SOON AVAILABLE'])) {
+            return { stock_availability: 'coming_soon', in_stock: false };
+        }
+        if (textIncludesAny(normalizedText, ['PREORDER', 'PRE-ORDER', 'PRE ORDER'])) {
+            return { stock_availability: 'preorder', in_stock: false };
+        }
+        if (textIncludesAny(normalizedText, ['BACKORDER', 'BACK ORDER', 'MORE ON THE WAY'])) {
+            return { stock_availability: 'backorder', in_stock: false };
+        }
+        if (textIncludesAny(normalizedText, ['SPECIAL ORDER'])) {
+            return { stock_availability: 'special_order', in_stock: false };
+        }
+        if (textIncludesAny(normalizedText, ['OUT OF STOCK', 'TEMPORARILY OUT OF STOCK', 'SOLD OUT', 'UNAVAILABLE', 'NOT AVAILABLE'])) {
+            return { stock_availability: 'out_of_stock', in_stock: false };
+        }
+        if (/\b(LOW STOCK|LIMITED STOCK|ONLY \d+\s+LEFT|FEW LEFT|LEFT IN STOCK)\b/.test(normalizedText)) {
+            return { stock_availability: 'limited_stock', in_stock: true };
+        }
+        if (textIncludesAny(normalizedText, ['IN STOCK', 'AVAILABLE NOW', 'READY TO SHIP', 'SHIPS TODAY'])) {
+            return { stock_availability: 'in_stock', in_stock: true };
+        }
+    }
+
+    const statusMap = {
+        IN_STOCK: 'in_stock',
+        AVAILABLE: 'in_stock',
+        SHIPS_TODAY: 'in_stock',
+        LOW_STOCK: 'limited_stock',
+        LIMITED_STOCK: 'limited_stock',
+        OUT_OF_STOCK: 'out_of_stock',
+        TEMPORARILY_OUT_OF_STOCK: 'out_of_stock',
+        SOLD_OUT: 'out_of_stock',
+        NOT_AVAILABLE: 'out_of_stock',
+        UNAVAILABLE: 'out_of_stock',
+        DISCONTINUED: 'discontinued',
+        PREORDER: 'preorder',
+        PRE_ORDER: 'preorder',
+        BACKORDER: 'backorder',
+        BACKORDERED: 'backorder',
+        SPECIAL_ORDER: 'special_order',
+        COMING_SOON: 'coming_soon',
+        ARRIVING_SOON: 'coming_soon',
+        NEW_ITEM_COMING_SOON: 'coming_soon',
+    };
+
+    const stockAvailability = statusMap[normalizedStatus] || null;
+    if (stockAvailability) {
+        return {
+            stock_availability: stockAvailability,
+            in_stock: stockStateToInStock(stockAvailability),
+        };
+    }
+
+    if (typeof inStockFlag === 'boolean') {
+        return {
+            stock_availability: inStockFlag ? 'in_stock' : 'out_of_stock',
+            in_stock: inStockFlag,
+        };
+    }
+
+    return { stock_availability: 'unknown', in_stock: null };
+};
+
 const pushImageUrl = (collector, url, baseUrl) => {
     const normalized = normalizeImageUrl(url, baseUrl);
     if (normalized) collector.push(normalized);
@@ -267,22 +374,19 @@ const extractListingItemsFromDom = ($, baseUrl) => {
         const bhId = parseBhIdFromSkuInfo(skuInfo);
 
         // Enhanced stock status extraction - try multiple selectors
-        let in_stock = null;
-        const stockText = (
-            card.find('[data-selenium="miniProductPageBuyBoxStockAvailabilityText"]').text() ||
-            card.find('[data-selenium="stockAvailability"]').text() ||
-            card.find('.stock-availability').text() ||
-            card.find('[class*="stock"]').text() ||
-            ''
-        ).trim().toUpperCase();
+        const stockText = [
+            card.find('[data-selenium="miniProductPageBuyBoxStockAvailabilityText"]').first().text(),
+            card.find('[data-selenium="stockAvailability"]').first().text(),
+            card.find('[data-selenium="miniProductPageShipping"]').first().text(),
+            card.find('.stock-availability').first().text(),
+            card.find('[class*="availability"]').first().text(),
+            card.find('[class*="stock"]').first().text(),
+        ]
+            .filter(Boolean)
+            .join(' | ')
+            .trim();
 
-        if (stockText) {
-            if (stockText.includes('IN STOCK') && !stockText.includes('OUT OF STOCK')) {
-                in_stock = true;
-            } else if (stockText.includes('OUT OF STOCK') || stockText.includes('DISCONTINUED') || stockText.includes('UNAVAILABLE')) {
-                in_stock = false;
-            }
-        }
+        const stockResolution = resolveStockAvailability({ message: stockText });
 
         // Enhanced reviews extraction
         const reviewsText = card.find('[data-selenium="miniProductPageProductRating"]').text()
@@ -298,7 +402,8 @@ const extractListingItemsFromDom = ($, baseUrl) => {
             price,
             currency: 'USD',
             category: extractCategoryFromUrl(baseUrl),
-            in_stock,
+            in_stock: stockResolution.in_stock,
+            stock_availability: stockResolution.stock_availability,
             reviews,
             featured_image,
             images: [...new Set(allImages.filter(Boolean))],
@@ -306,6 +411,7 @@ const extractListingItemsFromDom = ($, baseUrl) => {
             url,
             sku: parseSkuFromUrl(url),
             bhId,
+            stock_message: stockText || null,
             _source: 'bhphotovideo.com',
         });
     });
@@ -551,16 +657,17 @@ const findNextPage = ($, currentUrl) => {
 // ---------- MAIN ACTOR ----------
 
 Actor.main(async () => {
+    await Actor.init();
     log.info('Actor started ✅ (Robust Playwright Firefox)');
 
     const input = (await Actor.getInput()) || {};
     log.debug('Input received', {
-        url: !!input.url,
-        startUrls: Array.isArray(input.startUrls) ? input.startUrls.length : 0
+        url: input.url,
+        hasUrl: !!input.url,
+        inputKeys: Object.keys(input)
     });
 
     const {
-        startUrls = [],
         url: singleUrl,
         results_wanted = 20,
         max_pages = 3,
@@ -578,15 +685,9 @@ Actor.main(async () => {
     // Prepare initial requests
     const initialRequests = [];
     if (singleUrl) initialRequests.push({ url: singleUrl, userData: { label: 'LIST', pageNo: 1 } });
-    if (Array.isArray(startUrls)) {
-        for (const item of startUrls) {
-            const u = typeof item === 'string' ? item : item.url;
-            if (u) initialRequests.push({ url: u, userData: { label: 'LIST', pageNo: 1 } });
-        }
-    }
 
     if (initialRequests.length === 0) {
-        throw new Error('No starting URLs provided in input. Please specify "url" or "startUrls".');
+        throw new Error('No starting URLs provided in input. Please specify "url" field.');
     }
 
     const crawler = new PlaywrightCrawler({
@@ -831,18 +932,16 @@ Actor.main(async () => {
                 // Enhanced stock status - B&H uses stockInfo.status
                 // Possible values: "IN_STOCK", "OUT_OF_STOCK", "BACKORDERED", "PREORDER", "DISCONTINUED"
                 // Note: "IN_STOCK" might still show "Temporarily Out of Stock" in statusMessage
-                const stockStatus = item.stockInfo?.status || item.availabilityInfo?.status || item.availability?.status || '';
-                const stockMessage = (item.stockInfo?.statusMessage || '').toUpperCase();
-
-                // Determine stock status conservatively
-                let in_stock = null;
-                if (stockStatus) {
-                    if (stockStatus === 'IN_STOCK') {
-                        in_stock = !stockMessage.includes('DISCONTINUED') && !stockMessage.includes('NOT AVAILABLE');
-                    } else if (['OUT_OF_STOCK', 'DISCONTINUED', 'NOT_AVAILABLE'].includes(stockStatus)) {
-                        in_stock = false;
-                    }
-                }
+                const stockStatus = item.stockInfo?.status || item.availabilityInfo?.status || item.availability?.status || null;
+                const stockMessage = item.stockInfo?.statusMessage || item.availabilityInfo?.statusMessage || item.availability?.statusMessage || null;
+                const stockDescription = item.stockInfo?.statusDescription || item.availabilityInfo?.statusDescription || item.availability?.statusDescription || null;
+                const stockInStockFlag = item.stockInfo?.inStock ?? item.availabilityInfo?.inStock ?? item.availability?.inStock ?? null;
+                const stockResolution = resolveStockAvailability({
+                    status: stockStatus,
+                    message: stockMessage,
+                    description: stockDescription,
+                    inStockFlag: stockInStockFlag,
+                });
 
                 const product = {
                     name: item.core?.shortDescription || item.core?.brandSeriesModel || item.name || null,
@@ -862,7 +961,8 @@ Actor.main(async () => {
                             url: c?.url ? toAbs(c.url, request.url) : null,
                         }))
                         : null,
-                    in_stock,
+                    in_stock: stockResolution.in_stock,
+                    stock_availability: stockResolution.stock_availability,
                     reviews: item.reviewInfo?.reviewCount
                         ? Number(item.reviewInfo.reviewCount)
                         : (item.reviewsStats?.reviewCount
@@ -896,9 +996,9 @@ Actor.main(async () => {
                         ? item.sellingPoints.map((p) => p?.description).filter(Boolean)
                         : null,
                     shipping: item.shippingInfo || null,
-                    stock_status: item.stockInfo?.status || null,
-                    stock_message: item.stockInfo?.statusMessage || null,
-                    stock_description: item.stockInfo?.statusDescription || null,
+                    stock_status: stockStatus,
+                    stock_message: stockMessage,
+                    stock_description: stockDescription,
                     store_info: item.storeInfo || null,
                     leasing: item.leasing || null,
                     financing: item.financing || null,

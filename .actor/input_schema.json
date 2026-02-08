@@ -1,20 +1,15 @@
 {
   "title": "B&H Photo Scraper",
-  "description": "Scrape products from B&H Photo using listing pages. Provide direct URLs via `startUrls`. Actor paginates listing results.",
+  "description": "Scrape products from B&H Photo using listing pages. Provide direct URLs via `url` field.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
-    "startUrls": {
-      "title": "Start URLs",
-      "type": "array",
-      "description": "Array of B&H Photo URLs to start scraping from.",
-      "prefill": [
-        "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282"
-      ],
-      "items": {
-        "type": "string"
-      },
-      "editor": "stringList"
+    "url": {
+      "title": "Start URL",
+      "type": "string",
+      "description": "B&H Photo URL to start scraping from.",
+      "prefill": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282",
+      "editor": "textfield"
     },
     "results_wanted": {
       "title": "Maximum number of products",
@@ -53,6 +48,6 @@
       }
     }
   },
-  "required": [],
+  "required": ["url"],
   "additionalProperties": true
 }
