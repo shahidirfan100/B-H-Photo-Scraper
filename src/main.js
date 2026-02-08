@@ -15,6 +15,7 @@ const USER_AGENTS = [
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.7; rv:147.0) Gecko/20100101 Firefox/147.0',
     'Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0',
 ];
+const DEFAULT_START_URL = 'https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282';
 
 const getRandomUserAgent = () => USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
 
@@ -654,6 +655,25 @@ const findNextPage = ($, currentUrl) => {
     return nextLink ? toAbs(nextLink, currentUrl) : null;
 };
 
+const normalizeInputStartUrls = ({ startUrls, url }) => {
+    const normalized = [];
+
+    if (Array.isArray(startUrls)) {
+        for (const entry of startUrls) {
+            const candidate = typeof entry === 'string' ? entry : entry?.url;
+            if (typeof candidate === 'string' && candidate.trim()) {
+                normalized.push(candidate.trim());
+            }
+        }
+    }
+
+    if (typeof url === 'string' && url.trim()) {
+        normalized.push(url.trim());
+    }
+
+    return [...new Set(normalized)];
+};
+
 // ---------- MAIN ACTOR ----------
 
 Actor.main(async () => {
@@ -664,11 +684,14 @@ Actor.main(async () => {
     log.debug('Input received', {
         startUrls: input.startUrls,
         hasStartUrls: !!input.startUrls,
+        url: input.url,
+        hasUrl: !!input.url,
         inputKeys: Object.keys(input)
     });
 
     const {
         startUrls,
+        url,
         results_wanted = 20,
         max_pages = 3,
         proxyConfiguration: proxyInput,
@@ -683,18 +706,17 @@ Actor.main(async () => {
     const seenDetails = new Set();
 
     // Prepare initial requests
-    const initialRequests = [];
-    if (startUrls && Array.isArray(startUrls)) {
-        for (const urlObj of startUrls) {
-            if (urlObj && urlObj.url) {
-                initialRequests.push({ url: urlObj.url, userData: { label: 'LIST', pageNo: 1 } });
-            }
-        }
+    const inputUrls = normalizeInputStartUrls({ startUrls, url });
+    if (inputUrls.length === 0) {
+        log.warning(`No start URL in input, using fallback prefill URL: ${DEFAULT_START_URL}`);
+        inputUrls.push(DEFAULT_START_URL);
     }
 
-    if (initialRequests.length === 0) {
-        throw new Error('No starting URLs provided in input. Please specify "startUrls" field with at least one URL.');
-    }
+    const initialRequests = inputUrls
+        .filter((candidateUrl) => /^https?:\/\//i.test(candidateUrl))
+        .map((candidateUrl) => ({ url: candidateUrl, userData: { label: 'LIST', pageNo: 1 } }));
+
+    if (initialRequests.length === 0) throw new Error('No valid starting URLs provided in input.');
 
     const crawler = new PlaywrightCrawler({
         proxyConfiguration,

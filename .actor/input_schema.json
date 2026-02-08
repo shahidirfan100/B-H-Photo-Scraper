@@ -1,6 +1,6 @@
 {
   "title": "B&H Photo Scraper",
-  "description": "Scrape products from B&H Photo using listing pages. Provide direct URLs via `startUrls` field.",
+  "description": "Scrape products from B&H Photo using listing pages. Provide direct URLs via `startUrls` or `url`.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
@@ -11,6 +11,14 @@
       "editor": "requestListSources",
       "default": [{ "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282" }],
       "prefill": [{ "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282" }]
+    },
+    "url": {
+      "title": "Start URL",
+      "type": "string",
+      "description": "Single start URL alternative to startUrls.",
+      "editor": "textfield",
+      "default": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282",
+      "prefill": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282"
     },
     "results_wanted": {
       "title": "Maximum number of products",
@@ -49,6 +57,6 @@
       }
     }
   },
-  "required": ["startUrls"],
+  "required": [],
   "additionalProperties": true
 }
