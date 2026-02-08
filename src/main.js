@@ -562,13 +562,13 @@ Actor.main(async () => {
     const {
         startUrls = [],
         url: singleUrl,
-        results_wanted = 100,
-        max_pages = 50,
+        results_wanted = 20,
+        max_pages = 3,
         proxyConfiguration: proxyInput,
     } = input;
 
-    const RESULTS_WANTED = clampInt(results_wanted, { min: 1, max: 1000, defaultValue: 100 });
-    const MAX_PAGES = clampInt(max_pages, { min: 1, max: 200, defaultValue: 50 });
+    const RESULTS_WANTED = clampInt(results_wanted, { min: 1, max: 1000, defaultValue: 20 });
+    const MAX_PAGES = clampInt(max_pages, { min: 1, max: 200, defaultValue: 3 });
 
     const proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
 

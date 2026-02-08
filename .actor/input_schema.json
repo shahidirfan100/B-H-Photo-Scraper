@@ -8,6 +8,9 @@
       "title": "Start URLs",
       "type": "array",
       "description": "Array of B&H Photo URLs to start scraping from.",
+      "prefill": [
+        "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282"
+      ],
       "items": {
         "type": "string"
       },
@@ -19,6 +22,7 @@
       "description": "The maximum number of products to collect. Leave empty to collect all available products.",
       "minimum": 1,
       "default": 20,
+      "prefill": 20,
       "editor": "number"
     },
     "max_pages": {
@@ -27,7 +31,8 @@
       "description": "A safety cap on the number of search result pages to visit.",
       "minimum": 1,
       "editor": "number",
-      "default": 3
+      "default": 3,
+      "prefill": 3
     },
     "proxyConfiguration": {
       "title": "Proxy configuration",
@@ -35,7 +40,16 @@
       "description": "Use Apify Proxy (residential recommended for B&H Photo).",
       "editor": "proxy",
       "default": {
-        "useApifyProxy": false
+        "useApifyProxy": true,
+        "apifyProxyGroups": [
+          "RESIDENTIAL"
+        ]
+      },
+      "prefill": {
+        "useApifyProxy": true,
+        "apifyProxyGroups": [
+          "RESIDENTIAL"
+        ]
       }
     }
   },
