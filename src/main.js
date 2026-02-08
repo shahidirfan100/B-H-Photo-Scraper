@@ -662,13 +662,13 @@ Actor.main(async () => {
 
     const input = (await Actor.getInput()) || {};
     log.debug('Input received', {
-        url: input.url,
-        hasUrl: !!input.url,
+        startUrls: input.startUrls,
+        hasStartUrls: !!input.startUrls,
         inputKeys: Object.keys(input)
     });
 
     const {
-        url: singleUrl,
+        startUrls,
         results_wanted = 20,
         max_pages = 3,
         proxyConfiguration: proxyInput,
@@ -684,10 +684,16 @@ Actor.main(async () => {
 
     // Prepare initial requests
     const initialRequests = [];
-    if (singleUrl) initialRequests.push({ url: singleUrl, userData: { label: 'LIST', pageNo: 1 } });
+    if (startUrls && Array.isArray(startUrls)) {
+        for (const urlObj of startUrls) {
+            if (urlObj && urlObj.url) {
+                initialRequests.push({ url: urlObj.url, userData: { label: 'LIST', pageNo: 1 } });
+            }
+        }
+    }
 
     if (initialRequests.length === 0) {
-        throw new Error('No starting URLs provided in input. Please specify "url" field.');
+        throw new Error('No starting URLs provided in input. Please specify "startUrls" field with at least one URL.');
     }
 
     const crawler = new PlaywrightCrawler({
