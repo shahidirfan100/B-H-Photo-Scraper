@@ -23,8 +23,8 @@
     "results_wanted": {
       "title": "Maximum number of products",
       "type": "integer",
-      "description": "The maximum number of products to collect. Leave empty to collect all available products.",
-      "minimum": 1,
+      "description": "Maximum number of products to collect. Use 0 (or leave empty in API input) for no product limit.",
+      "minimum": 0,
       "default": 20,
       "prefill": 20,
       "editor": "number"

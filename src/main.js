@@ -24,6 +24,18 @@ const clampInt = (value, { min, max, defaultValue }) => {
     return Math.min(max, Math.max(min, num));
 };
 
+const parseResultsLimit = (value, defaultValue = 20) => {
+    if (value === undefined) return defaultValue;
+    if (value === null || value === '') return null;
+
+    const num = Number(value);
+    if (!Number.isFinite(num)) return defaultValue;
+
+    const intNum = Math.floor(num);
+    if (intNum <= 0) return null;
+    return intNum;
+};
+
 const toAbs = (href, base) => {
     if (!href || typeof href !== 'string') return null;
     try {
@@ -692,13 +704,16 @@ Actor.main(async () => {
     const {
         startUrls,
         url,
-        results_wanted = 20,
+        results_wanted,
         max_pages = 3,
         proxyConfiguration: proxyInput,
     } = input;
 
-    const RESULTS_WANTED = clampInt(results_wanted, { min: 1, max: 1000, defaultValue: 20 });
+    const resultsLimit = parseResultsLimit(results_wanted, 20);
+    const RESULTS_WANTED = resultsLimit ?? Number.POSITIVE_INFINITY;
+    const resultsTargetLabel = Number.isFinite(RESULTS_WANTED) ? RESULTS_WANTED : 'unlimited';
     const MAX_PAGES = clampInt(max_pages, { min: 1, max: 200, defaultValue: 3 });
+    log.info(`Run limits: products=${resultsTargetLabel}, max_pages=${MAX_PAGES}`);
 
     const proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
 
@@ -914,7 +929,7 @@ Actor.main(async () => {
 
                 if (toPush.length > 0) {
                     await Dataset.pushData(toPush);
-                    log.info(`Saved ${toPush.length} products. Total saved: ${saved}/${RESULTS_WANTED}`);
+                    log.info(`Saved ${toPush.length} products. Total saved: ${saved}/${resultsTargetLabel}`);
                 }
 
                 // Pagination fallback: advance by /pn/{page}
@@ -1041,7 +1056,7 @@ Actor.main(async () => {
 
             if (toPush.length > 0) {
                 await Dataset.pushData(toPush);
-                log.info(`Saved ${toPush.length} products. Total saved: ${saved}/${RESULTS_WANTED}`);
+                log.info(`Saved ${toPush.length} products. Total saved: ${saved}/${resultsTargetLabel}`);
             }
 
             // Pagination

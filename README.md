@@ -36,7 +36,7 @@ Study customer feedback and ratings across product categories. Identify quality 
 |-----------|------|----------|---------|-------------|
 | `startUrls` | Array | No | — | List of B&H Photo URLs to start scraping from |
 | `url` | String | No | — | Direct product or category URL to scrape |
-| `results_wanted` | Integer | No | `20` | Maximum number of products to collect |
+| `results_wanted` | Integer | No | `20` | Maximum number of products to collect (`0` = no product limit) |
 | `max_pages` | Integer | No | `3` | Maximum number of pages to visit |
 | `proxyConfiguration` | Object | No | Residential proxy | Proxy settings for reliable scraping |
 
@@ -177,7 +177,7 @@ Download data in multiple formats:
 ## Frequently Asked Questions
 
 ### How many products can I collect?
-You can collect as many products as needed. The practical limit depends on the category size and your requirements.
+You can collect as many products as needed. Set `results_wanted` to `0` for no product cap; the practical limit then depends on category size and your `max_pages` setting.
 
 ### Can I scrape multiple categories at once?
 Yes, provide multiple URLs in the `startUrls` array to scrape different categories simultaneously.
