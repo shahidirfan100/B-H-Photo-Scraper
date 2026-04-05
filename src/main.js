@@ -364,13 +364,8 @@ const resolveStockAvailability = ({
     return { stock_availability: 'unknown', in_stock: null };
 };
 
-const normalizeInputStartUrls = ({ startUrls, url }) => {
+const normalizeInputStartUrls = ({ startUrls }) => {
     const normalized = [];
-
-    // Explicit `url` always wins over `startUrls`.
-    if (typeof url === 'string' && url.trim()) {
-        return [url.trim()];
-    }
 
     if (Array.isArray(startUrls)) {
         for (const entry of startUrls) {
@@ -389,52 +384,6 @@ const loadInputJsonDefaults = async () => {
         return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
         return {};
-    }
-};
-
-const parseCategoryQueryFromUrl = (rawUrl) => {
-    if (!rawUrl || typeof rawUrl !== 'string') return null;
-
-    try {
-        const u = new URL(rawUrl);
-        let path = u.pathname;
-        path = path.replace(/\/pn\/\d+\/?$/i, '');
-
-        const match = path.match(/\/c\/buy\/([^/]+)\/ci\/(\d+)(?:\/N\/([^/?#]+))?/i);
-        if (!match) return null;
-
-        const descriptionForUrl = decodeURIComponent(match[1]);
-        const categoryId = Number(match[2]);
-        if (!Number.isFinite(categoryId)) return null;
-        const nValue = match[3];
-
-        const normalizedPath = nValue
-            ? `/c/buy/${encodeURIComponent(descriptionForUrl).replace(/%2F/gi, '/')}/ci/${categoryId}/N/${nValue}`
-            : `/c/buy/${encodeURIComponent(descriptionForUrl).replace(/%2F/gi, '/')}/ci/${categoryId}`;
-
-        const rootUrl = `${u.origin}${normalizedPath}`;
-
-        return {
-            rootUrl,
-            pageUrlBase: rootUrl,
-        };
-    } catch {
-        return null;
-    }
-};
-
-const buildCategoryPageUrl = (rootUrl, pageNumber) => {
-    if (!rootUrl) return null;
-    if (!Number.isFinite(pageNumber) || pageNumber <= 1) return rootUrl;
-
-    try {
-        const u = new URL(rootUrl);
-        let path = u.pathname.replace(/\/pn\/\d+\/?$/i, '');
-        if (path.endsWith('/')) path = path.slice(0, -1);
-        u.pathname = `${path}/pn/${pageNumber}`;
-        return u.toString();
-    } catch {
-        return rootUrl;
     }
 };
 
@@ -472,13 +421,61 @@ const parsePreloadedStateFromHtml = (html) => {
     }
 };
 
-const parseListingDataFromPreloadedState = (preloadedState) => {
-    if (!preloadedState || typeof preloadedState !== 'object') return null;
+const parseListingStateFromPreloadedState = (preloadedState) => {
+    if (!preloadedState || typeof preloadedState !== 'object') {
+        return { listingData: null, responseQuery: null };
+    }
 
     const listingData = preloadedState?.ListingStore?.response?.data;
-    if (Array.isArray(listingData?.items)) return listingData;
+    const responseQuery = preloadedState?.ListingStore?.responseQuery || null;
+    if (!Array.isArray(listingData?.items)) {
+        return { listingData: null, responseQuery };
+    }
 
+    return { listingData, responseQuery };
+};
+
+const parseListingDataFromApiBody = (body) => {
+    if (!body) return null;
+
+    let parsed;
+    if (typeof body === 'string') {
+        try {
+            parsed = JSON.parse(body);
+        } catch {
+            return null;
+        }
+    } else {
+        parsed = body;
+    }
+
+    if (parsed?.data?.items && Array.isArray(parsed.data.items)) return parsed.data;
+    if (parsed?.items && Array.isArray(parsed.items)) return parsed;
+    if (parsed?.response?.data?.items && Array.isArray(parsed.response.data.items)) return parsed.response.data;
     return null;
+};
+
+const makeCliReqId = (seedIndex, pageNumber) => {
+    const ts = Date.now();
+    const rand = Math.floor(Math.random() * 1000000);
+    return `api-${seedIndex}-${pageNumber}-${ts}-${rand}`;
+};
+
+const makeApiHeaders = ({ userAgent, referer }) => {
+    const headers = {
+        accept: 'application/json, text/plain, */*',
+        'accept-language': 'en-US,en;q=0.9',
+        'content-type': 'application/json',
+        origin: 'https://www.bhphotovideo.com',
+        referer,
+        'sec-fetch-dest': 'empty',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-site': 'same-origin',
+        'x-requested-with': 'XMLHttpRequest',
+    };
+
+    if (userAgent) headers['user-agent'] = userAgent;
+    return headers;
 };
 
 const resolveOptionalProxyConfiguration = async (proxyInput) => {
@@ -539,40 +536,90 @@ const fetchListingFromPageState = async ({
     const candidates = [...new Set([userAgent, undefined, ...USER_AGENTS])];
     let lastStatus = 0;
 
-    for (const candidateUserAgent of candidates) {
-        const headers = makeHtmlHeaders({ userAgent: candidateUserAgent });
-        const proxyUrl = await getProxyUrl(proxyConfiguration);
+    for (let attempt = 0; attempt < 3; attempt++) {
+        for (const candidateUserAgent of candidates) {
+            const headers = makeHtmlHeaders({ userAgent: candidateUserAgent });
+            const proxyUrl = await getProxyUrl(proxyConfiguration);
 
-        try {
-            const response = await gotScraping({
-                url: pageUrl,
-                method: 'GET',
-                headers,
-                cookieJar,
-                proxyUrl,
-                timeout: { request: 45000 },
-                throwHttpErrors: false,
-                http2: true,
-            });
+            try {
+                const response = await gotScraping({
+                    url: pageUrl,
+                    method: 'GET',
+                    headers,
+                    cookieJar,
+                    proxyUrl,
+                    timeout: { request: 45000 },
+                    throwHttpErrors: false,
+                    http2: true,
+                });
 
-            lastStatus = response?.statusCode || 0;
-            const preloadedState = parsePreloadedStateFromHtml(response?.body || '');
-            const listingData = parseListingDataFromPreloadedState(preloadedState);
+                lastStatus = response?.statusCode || 0;
+                const preloadedState = parsePreloadedStateFromHtml(response?.body || '');
+                const { listingData, responseQuery } = parseListingStateFromPreloadedState(preloadedState);
 
-            if (listingData && Array.isArray(listingData.items)) {
-                return {
-                    statusCode: lastStatus,
-                    listingData,
-                };
+                if (listingData && Array.isArray(listingData.items)) {
+                    return {
+                        statusCode: lastStatus,
+                        listingData,
+                        responseQuery,
+                    };
+                }
+            } catch {
+                // Continue retries with alternate request fingerprint.
             }
-        } catch {
-            // Continue retries with alternate request fingerprint.
         }
     }
 
     return {
         statusCode: lastStatus,
         listingData: null,
+        responseQuery: null,
+    };
+};
+
+const fetchListingViaApiQuery = async ({
+    apiPath,
+    query,
+    state,
+    seedIndex,
+    pageNumber,
+    referer,
+    userAgent,
+    cookieJar,
+    proxyConfiguration,
+}) => {
+    if (!apiPath || typeof apiPath !== 'string') return { statusCode: 0, listingData: null };
+
+    const proxyUrl = await getProxyUrl(proxyConfiguration);
+    const apiBase = new URL(apiPath, 'https://www.bhphotovideo.com').toString();
+    const separator = apiBase.includes('?') ? '&' : '?';
+    const apiUrl = `${apiBase}${separator}aperture=1&cliReqId=${encodeURIComponent(makeCliReqId(seedIndex, pageNumber))}`;
+
+    try {
+        const response = await gotScraping({
+            url: apiUrl,
+            method: 'POST',
+            headers: makeApiHeaders({ userAgent, referer }),
+            cookieJar,
+            proxyUrl,
+            timeout: { request: 45000 },
+            throwHttpErrors: false,
+            http2: true,
+            json: {
+                query,
+                state: state && typeof state === 'object' ? state : {},
+            },
+        });
+
+        return {
+            statusCode: response?.statusCode || 0,
+            listingData: parseListingDataFromApiBody(response?.body),
+        };
+    } catch {
+        return {
+            statusCode: 0,
+            listingData: null,
+        };
     }
 };
 
@@ -732,19 +779,16 @@ Actor.main(async () => {
     const input = (await Actor.getInput()) || {};
     const inputDefaults = await loadInputJsonDefaults();
 
-    const inputHasUrl = typeof input.url === 'string' && input.url.trim().length > 0;
     const inputHasStartUrls = Array.isArray(input.startUrls) && input.startUrls.some((entry) => {
         const candidate = typeof entry === 'string' ? entry : entry?.url;
         return typeof candidate === 'string' && candidate.trim().length > 0;
     });
-    const hasAnyInputUrl = inputHasUrl || inputHasStartUrls;
 
     const {
-        startUrls = hasAnyInputUrl ? undefined : inputDefaults.startUrls,
-        url = hasAnyInputUrl ? undefined : inputDefaults.url,
+        startUrls = inputHasStartUrls ? input.startUrls : inputDefaults.startUrls,
         results_wanted = inputDefaults.results_wanted,
         max_pages = inputDefaults.max_pages,
-        proxyConfiguration: proxyInput = inputDefaults.proxyConfiguration,
+        proxyConfiguration: proxyInput = input.proxyConfiguration ?? inputDefaults.proxyConfiguration,
     } = input;
 
     const resultsLimit = parseResultsLimit(results_wanted, 20);
@@ -756,57 +800,46 @@ Actor.main(async () => {
 
     const proxyConfiguration = await resolveOptionalProxyConfiguration(proxyInput);
 
-    const inputUrls = normalizeInputStartUrls({ startUrls, url });
+    const inputUrls = normalizeInputStartUrls({ startUrls });
     if (inputUrls.length === 0) {
-        throw new Error('Missing start URL. Provide `url` or `startUrls` in actor input.');
-    }
-
-    const categorySeeds = [];
-    for (const candidate of inputUrls) {
-        const parsed = parseCategoryQueryFromUrl(candidate);
-        if (parsed) {
-            categorySeeds.push(parsed);
-        } else {
-            log.info(`Skipping URL that does not match expected category pattern: ${candidate}`);
-        }
-    }
-
-    if (categorySeeds.length === 0) {
-        throw new Error('No valid B&H category URLs were provided. Expected pattern: /c/buy/.../ci/{id}/N/{nValue}');
+        throw new Error('Missing start URLs. Provide `startUrls` in actor input or INPUT.json.');
     }
 
     const seenProducts = new Set();
     let saved = 0;
 
-    for (let seedIndex = 0; seedIndex < categorySeeds.length; seedIndex++) {
+    for (let seedIndex = 0; seedIndex < inputUrls.length; seedIndex++) {
         if (saved >= RESULTS_WANTED) break;
 
-        const seed = categorySeeds[seedIndex];
+        const seedUrl = inputUrls[seedIndex];
         const sessionUserAgent = getRandomUserAgent();
         const cookieJar = new CookieJar();
         let totalPagesHint = null;
+        let pagesVisited = 0;
 
-        for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
-            if (saved >= RESULTS_WANTED) break;
-            if (totalPagesHint && pageNumber > totalPagesHint) break;
+        const firstPageResult = await fetchListingFromPageState({
+            pageUrl: seedUrl,
+            userAgent: sessionUserAgent,
+            cookieJar,
+            proxyConfiguration,
+        });
 
-            const pageUrl = buildCategoryPageUrl(seed.pageUrlBase, pageNumber);
-            if (!pageUrl) break;
+        let listingData = firstPageResult.listingData;
+        const responseQuery = firstPageResult.responseQuery;
 
-            const pageResult = await fetchListingFromPageState({
-                pageUrl,
-                userAgent: sessionUserAgent,
-                cookieJar,
-                proxyConfiguration,
-            });
+        if (!listingData || !Array.isArray(listingData.items)) {
+            log.info(`No API payload detected on seed URL (status=${firstPageResult.statusCode || 'n/a'}): ${seedUrl}`);
+            continue;
+        }
 
-            const listingData = pageResult.listingData;
-            if (!listingData || !Array.isArray(listingData.items)) {
-                log.info(`No API payload detected on page ${pageNumber} (status=${pageResult.statusCode || 'n/a'}).`);
-                break;
-            }
+        const apiPath = typeof responseQuery?.type === 'string' ? responseQuery.type : null;
+        const queryTemplate = responseQuery?.query && typeof responseQuery.query === 'object' ? responseQuery.query : null;
+        const stateTemplate = responseQuery?.state && typeof responseQuery.state === 'object' ? responseQuery.state : {};
 
-            const listingCategory = extractCategoryName(listingData, pageUrl);
+        let pageNumber = Number(listingData.pageNumber) || 1;
+
+        while (pagesVisited < MAX_PAGES && saved < RESULTS_WANTED) {
+            const listingCategory = extractCategoryName(listingData, seedUrl);
             const items = listingData.items;
             const pageNoFromApi = Number(listingData.pageNumber || pageNumber) || pageNumber;
             const itemsPerPage = Number(listingData.itemsPerPage || items.length) || items.length || 0;
@@ -820,7 +853,7 @@ Actor.main(async () => {
             for (const item of items) {
                 if (saved >= RESULTS_WANTED) break;
 
-                const mapped = mapListingItem(item, pageUrl, listingCategory);
+                const mapped = mapListingItem(item, seedUrl, listingCategory);
                 const cleaned = pruneEmpty(mapped);
                 if (!cleaned || !cleaned.name) continue;
 
@@ -834,12 +867,45 @@ Actor.main(async () => {
 
             if (toPush.length > 0) {
                 await Dataset.pushData(toPush);
-                log.info(`Saved ${toPush.length} products from page ${pageNoFromApi}. source=api-page-state. Total: ${saved}/${resultsTargetLabel}`);
+                const source = pagesVisited === 0 ? 'api-page-state' : 'api-query';
+                log.info(`Saved ${toPush.length} products from page ${pageNoFromApi}. source=${source}. Total: ${saved}/${resultsTargetLabel}`);
             }
 
+            pagesVisited++;
             if (items.length === 0) break;
             if (saved >= RESULTS_WANTED) break;
+            if (!apiPath || !queryTemplate) break;
             if (totalPagesHint && pageNoFromApi >= totalPagesHint) break;
+
+            const nextPage = pageNoFromApi + 1;
+            const nextQuery = {
+                ...queryTemplate,
+                pageNumber: nextPage,
+            };
+
+            const nextPageResult = await fetchListingViaApiQuery({
+                apiPath,
+                query: nextQuery,
+                state: stateTemplate,
+                seedIndex: seedIndex + 1,
+                pageNumber: nextPage,
+                referer: seedUrl,
+                userAgent: sessionUserAgent,
+                cookieJar,
+                proxyConfiguration,
+            });
+
+            if (!nextPageResult.listingData || !Array.isArray(nextPageResult.listingData.items)) {
+                break;
+            }
+
+            const returnedPageNumber = Number(nextPageResult.listingData.pageNumber || nextPage);
+            if (Number.isFinite(returnedPageNumber) && returnedPageNumber <= pageNoFromApi) {
+                break;
+            }
+
+            listingData = nextPageResult.listingData;
+            pageNumber = nextPage;
         }
     }
 

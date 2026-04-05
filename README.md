@@ -6,7 +6,7 @@ Extract comprehensive product data from B&H Photo, the world's largest photograp
 
 - **Complete Product Data** — Extract names, brands, prices, descriptions, and images
 - **Stock & Review Information** — Real-time availability and customer feedback data
-- **Flexible URL Input** — Start from product pages or category listings
+- **Flexible URL Input** — Start from category, listing, or search URLs via `startUrls`
 - **Automatic Pagination** — Handles multiple pages seamlessly
 - **Listing-Only Extraction** — Fast data capture directly from listing pages
 - **Duplicate-Safe Results** — Automatic duplicate filtering across pages and retries
@@ -36,11 +36,10 @@ Study customer feedback and ratings across product categories. Identify quality 
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrls` | Array | No | — | List of B&H Photo URLs to start scraping from |
-| `url` | String | No | — | Direct product or category URL to scrape |
+| `startUrls` | Array | No | — | List of B&H Photo category/listing/search URLs to start scraping from |
 | `results_wanted` | Integer | No | `20` | Maximum number of products to collect (`0` = no product limit) |
 | `max_pages` | Integer | No | `3` | Maximum number of pages to visit |
-| `proxyConfiguration` | Object | No | Residential proxy | Proxy settings for reliable scraping |
+| `proxyConfiguration` | Object | No | Disabled | Optional proxy settings |
 
 ---
 
@@ -78,20 +77,22 @@ Extract products from a digital cameras category:
 
 ```json
 {
-    "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811",
+    "startUrls": [
+        { "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811" }
+    ],
     "results_wanted": 50
 }
 ```
 
-### Multiple Product URLs
+### Multiple Listing URLs
 
-Scrape specific products by providing direct URLs:
+Scrape multiple category/listing/search pages:
 
 ```json
 {
     "startUrls": [
-        "https://www.bhphotovideo.com/c/product/1628178-REG/canon_eos_r5_mirrorless_digital_camera.html",
-        "https://www.bhphotovideo.com/c/product/1693821-REG/sony_ilce7rm5_b_alpha_a7r_v_mirrorless.html"
+        { "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282" },
+        { "url": "https://www.bhphotovideo.com/c/search?q=video%20monitor&sts=ma" }
     ]
 }
 ```
@@ -103,8 +104,8 @@ Gather extensive product data across multiple categories:
 ```json
 {
     "startUrls": [
-        "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811",
-        "https://www.bhphotovideo.com/c/buy/Lenses/ci/9812"
+        { "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811" },
+        { "url": "https://www.bhphotovideo.com/c/buy/Lenses/ci/9812" }
     ],
     "results_wanted": 200,
     "max_pages": 10
@@ -141,9 +142,9 @@ Gather extensive product data across multiple categories:
 ## Tips for Best Results
 
 ### Choose Direct URLs
-- Use specific product URLs for most reliable results
-- Category URLs work well for broad data collection
-- Avoid search result pages when possible
+- Category/listing/search URLs are supported
+- The actor always prioritizes user-provided `startUrls`
+- If no URLs are provided at runtime, the actor falls back to local `INPUT.json` defaults
 
 ### Optimize Collection Size
 - Start with smaller result sets (20-50) for testing
