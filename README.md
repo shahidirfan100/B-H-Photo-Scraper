@@ -9,6 +9,8 @@ Extract comprehensive product data from B&H Photo, the world's largest photograp
 - **Flexible URL Input** — Start from product pages or category listings
 - **Automatic Pagination** — Handles multiple pages seamlessly
 - **Listing-Only Extraction** — Fast data capture directly from listing pages
+- **Duplicate-Safe Results** — Automatic duplicate filtering across pages and retries
+- **Cleaner Output Records** — Empty and null-only fields are removed for denser datasets
 - **Reliable Data Collection** — Built-in error handling and retry mechanisms
 
 ## Use Cases
@@ -54,6 +56,8 @@ Each item in the dataset contains:
 | `currency` | String | Currency code (USD) |
 | `category` | String | Product category |
 | `in_stock` | Boolean | Stock availability |
+| `stock_availability` | String | Normalized stock state (`in_stock`, `out_of_stock`, etc.) |
+| `stock_message` | String | Store availability message when provided |
 | `reviews` | Number | Number of customer reviews |
 | `featured_image` | String | Main product image URL |
 | `images` | Array | Gallery image URLs |
@@ -61,6 +65,7 @@ Each item in the dataset contains:
 | `url` | String | Product page URL |
 | `sku` | Number | B&H product SKU |
 | `bhId` | String | B&H product ID |
+| `mpn` | String | Manufacturer part number |
 | `_source` | String | Data source identifier |
 
 ---

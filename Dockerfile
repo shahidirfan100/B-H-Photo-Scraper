@@ -1,22 +1,16 @@
-# Specify the base Docker image with Playwright + Firefox
-FROM apify/actor-node-playwright-firefox:22-1.56.1
+FROM alpine:latest
 
-# Copy just package.json and package-lock.json first for caching
-COPY --chown=myuser:myuser package*.json Dockerfile ./
+RUN apk add --no-cache nodejs npm
 
-# Install NPM packages (production only)
-RUN npm --quiet set progress=false \
-    && npm install --omit=dev --omit=optional \
-    && echo "Installed NPM packages:" \
-    && (npm list --omit=dev --all || true) \
-    && echo "Node.js version:" \
-    && node --version \
-    && echo "NPM version:" \
-    && npm --version \
-    && rm -r ~/.npm
+RUN addgroup app && adduser app -G app -D
+WORKDIR /home/app
+USER app
 
-# Copy remaining source code
-COPY --chown=myuser:myuser . ./
+COPY --chown=app:app package*.json ./
+RUN npm i --omit=dev && rm -r ~/.npm || true
 
-# Start the actor
+COPY --chown=app:app . ./
+
+ENV APIFY_LOG_LEVEL=INFO
+
 CMD npm start --silent

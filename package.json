@@ -4,14 +4,13 @@
   "description": "Lightweight B&H Photo product scraper using Cheerio (Crawlee + gotScraping).",
   "type": "module",
   "dependencies": {
-    "apify": "^3.5.2",
-    "crawlee": "^3.15.3",
-    "cheerio": "^1.0.0-rc.12",
-    "playwright": "1.56.1"
+    "apify": "^3.7.0",
+    "crawlee": "^3.16.0",
+    "cheerio": "^1.2.0",
+    "got-scraping": "^4.2.1"
   },
   "scripts": {
     "start": "node src/main.js",
-    "postinstall": "npx playwright install firefox",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint",
