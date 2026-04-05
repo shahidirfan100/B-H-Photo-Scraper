@@ -377,6 +377,24 @@ const normalizeInputStartUrls = ({ startUrls }) => {
     return [...new Set(normalized)];
 };
 
+const buildPaginatedListingUrl = (rawUrl, pageNumber) => {
+    if (!rawUrl || !Number.isFinite(pageNumber) || pageNumber <= 0) return rawUrl;
+
+    try {
+        const u = new URL(rawUrl);
+        let path = u.pathname.replace(/\/pn\/\d+\/?$/i, '');
+        if (path.endsWith('/')) path = path.slice(0, -1);
+
+        u.pathname = pageNumber > 1
+            ? `${path}/pn/${pageNumber}`
+            : (path || '/');
+
+        return u.toString();
+    } catch {
+        return rawUrl;
+    }
+};
+
 const loadInputJsonDefaults = async () => {
     try {
         const raw = await readFile('INPUT.json', 'utf8');
@@ -837,9 +855,11 @@ Actor.main(async () => {
         const stateTemplate = responseQuery?.state && typeof responseQuery.state === 'object' ? responseQuery.state : {};
 
         let pageNumber = Number(listingData.pageNumber) || 1;
+        let currentPageUrl = seedUrl;
+        let currentSource = 'api-page-state';
 
         while (pagesVisited < MAX_PAGES && saved < RESULTS_WANTED) {
-            const listingCategory = extractCategoryName(listingData, seedUrl);
+            const listingCategory = extractCategoryName(listingData, currentPageUrl);
             const items = listingData.items;
             const pageNoFromApi = Number(listingData.pageNumber || pageNumber) || pageNumber;
             const itemsPerPage = Number(listingData.itemsPerPage || items.length) || items.length || 0;
@@ -853,7 +873,7 @@ Actor.main(async () => {
             for (const item of items) {
                 if (saved >= RESULTS_WANTED) break;
 
-                const mapped = mapListingItem(item, seedUrl, listingCategory);
+                const mapped = mapListingItem(item, currentPageUrl, listingCategory);
                 const cleaned = pruneEmpty(mapped);
                 if (!cleaned || !cleaned.name) continue;
 
@@ -867,45 +887,71 @@ Actor.main(async () => {
 
             if (toPush.length > 0) {
                 await Dataset.pushData(toPush);
-                const source = pagesVisited === 0 ? 'api-page-state' : 'api-query';
-                log.info(`Saved ${toPush.length} products from page ${pageNoFromApi}. source=${source}. Total: ${saved}/${resultsTargetLabel}`);
+                log.info(`Saved ${toPush.length} products from page ${pageNoFromApi}. source=${currentSource}. Total: ${saved}/${resultsTargetLabel}`);
             }
 
             pagesVisited++;
             if (items.length === 0) break;
             if (saved >= RESULTS_WANTED) break;
-            if (!apiPath || !queryTemplate) break;
             if (totalPagesHint && pageNoFromApi >= totalPagesHint) break;
 
             const nextPage = pageNoFromApi + 1;
-            const nextQuery = {
-                ...queryTemplate,
-                pageNumber: nextPage,
-            };
+            const nextPageUrl = buildPaginatedListingUrl(seedUrl, nextPage);
 
-            const nextPageResult = await fetchListingViaApiQuery({
-                apiPath,
-                query: nextQuery,
-                state: stateTemplate,
-                seedIndex: seedIndex + 1,
-                pageNumber: nextPage,
-                referer: seedUrl,
-                userAgent: sessionUserAgent,
-                cookieJar,
-                proxyConfiguration,
-            });
+            let nextListingData = null;
+            let nextSource = null;
 
-            if (!nextPageResult.listingData || !Array.isArray(nextPageResult.listingData.items)) {
-                break;
+            if (apiPath && queryTemplate) {
+                const nextQuery = {
+                    ...queryTemplate,
+                    pageNumber: nextPage,
+                };
+
+                const nextPageResult = await fetchListingViaApiQuery({
+                    apiPath,
+                    query: nextQuery,
+                    state: stateTemplate,
+                    seedIndex: seedIndex + 1,
+                    pageNumber: nextPage,
+                    referer: currentPageUrl,
+                    userAgent: sessionUserAgent,
+                    cookieJar,
+                    proxyConfiguration,
+                });
+
+                if (nextPageResult.listingData && Array.isArray(nextPageResult.listingData.items)) {
+                    nextListingData = nextPageResult.listingData;
+                    nextSource = 'api-query';
+                }
             }
 
-            const returnedPageNumber = Number(nextPageResult.listingData.pageNumber || nextPage);
+            if (!nextListingData) {
+                if (!nextPageUrl || nextPageUrl === currentPageUrl) break;
+
+                const nextPageResult = await fetchListingFromPageState({
+                    pageUrl: nextPageUrl,
+                    userAgent: sessionUserAgent,
+                    cookieJar,
+                    proxyConfiguration,
+                });
+
+                if (!nextPageResult.listingData || !Array.isArray(nextPageResult.listingData.items)) {
+                    break;
+                }
+
+                nextListingData = nextPageResult.listingData;
+                nextSource = 'api-page-state';
+            }
+
+            const returnedPageNumber = Number(nextListingData.pageNumber || nextPage);
             if (Number.isFinite(returnedPageNumber) && returnedPageNumber <= pageNoFromApi) {
                 break;
             }
 
-            listingData = nextPageResult.listingData;
-            pageNumber = nextPage;
+            listingData = nextListingData;
+            pageNumber = returnedPageNumber;
+            currentPageUrl = buildPaginatedListingUrl(seedUrl, returnedPageNumber);
+            currentSource = nextSource || currentSource;
         }
     }
 
