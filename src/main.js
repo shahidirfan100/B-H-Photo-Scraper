@@ -367,6 +367,11 @@ const resolveStockAvailability = ({
 const normalizeInputStartUrls = ({ startUrls, url }) => {
     const normalized = [];
 
+    // Explicit `url` always wins over `startUrls`.
+    if (typeof url === 'string' && url.trim()) {
+        return [url.trim()];
+    }
+
     if (Array.isArray(startUrls)) {
         for (const entry of startUrls) {
             const candidate = typeof entry === 'string' ? entry : entry?.url;
@@ -374,24 +379,14 @@ const normalizeInputStartUrls = ({ startUrls, url }) => {
         }
     }
 
-    if (typeof url === 'string' && url.trim()) normalized.push(url.trim());
-
     return [...new Set(normalized)];
 };
 
-const loadInputSchemaDefaults = async () => {
+const loadInputJsonDefaults = async () => {
     try {
-        const raw = await readFile('.actor/input_schema.json', 'utf8');
-        const schema = JSON.parse(raw);
-        const properties = schema?.properties || {};
-
-        return {
-            startUrls: properties?.startUrls?.default,
-            url: properties?.url?.default,
-            results_wanted: properties?.results_wanted?.default,
-            max_pages: properties?.max_pages?.default,
-            proxyConfiguration: properties?.proxyConfiguration?.default,
-        };
+        const raw = await readFile('INPUT.json', 'utf8');
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
         return {};
     }
@@ -405,7 +400,7 @@ const parseCategoryQueryFromUrl = (rawUrl) => {
         let path = u.pathname;
         path = path.replace(/\/pn\/\d+\/?$/i, '');
 
-        const match = path.match(/\/c\/buy\/([^/]+)\/ci\/(\d+)\/N\/(\d+)/i);
+        const match = path.match(/\/c\/buy\/([^/]+)\/ci\/(\d+)(?:\/N\/([^/?#]+))?/i);
         if (!match) return null;
 
         const descriptionForUrl = decodeURIComponent(match[1]);
@@ -413,7 +408,11 @@ const parseCategoryQueryFromUrl = (rawUrl) => {
         if (!Number.isFinite(categoryId)) return null;
         const nValue = match[3];
 
-        const rootUrl = `${u.origin}/c/buy/${encodeURIComponent(descriptionForUrl).replace(/%2F/gi, '/')}/ci/${categoryId}/N/${nValue}`;
+        const normalizedPath = nValue
+            ? `/c/buy/${encodeURIComponent(descriptionForUrl).replace(/%2F/gi, '/')}/ci/${categoryId}/N/${nValue}`
+            : `/c/buy/${encodeURIComponent(descriptionForUrl).replace(/%2F/gi, '/')}/ci/${categoryId}`;
+
+        const rootUrl = `${u.origin}${normalizedPath}`;
 
         return {
             rootUrl,
@@ -731,13 +730,21 @@ Actor.main(async () => {
     log.info('Actor started ✅ (fully API-based listing extraction)');
 
     const input = (await Actor.getInput()) || {};
-    const schemaDefaults = await loadInputSchemaDefaults();
+    const inputDefaults = await loadInputJsonDefaults();
+
+    const inputHasUrl = typeof input.url === 'string' && input.url.trim().length > 0;
+    const inputHasStartUrls = Array.isArray(input.startUrls) && input.startUrls.some((entry) => {
+        const candidate = typeof entry === 'string' ? entry : entry?.url;
+        return typeof candidate === 'string' && candidate.trim().length > 0;
+    });
+    const hasAnyInputUrl = inputHasUrl || inputHasStartUrls;
+
     const {
-        startUrls = schemaDefaults.startUrls,
-        url = schemaDefaults.url,
-        results_wanted = schemaDefaults.results_wanted,
-        max_pages = schemaDefaults.max_pages,
-        proxyConfiguration: proxyInput = schemaDefaults.proxyConfiguration,
+        startUrls = hasAnyInputUrl ? undefined : inputDefaults.startUrls,
+        url = hasAnyInputUrl ? undefined : inputDefaults.url,
+        results_wanted = inputDefaults.results_wanted,
+        max_pages = inputDefaults.max_pages,
+        proxyConfiguration: proxyInput = inputDefaults.proxyConfiguration,
     } = input;
 
     const resultsLimit = parseResultsLimit(results_wanted, 20);
