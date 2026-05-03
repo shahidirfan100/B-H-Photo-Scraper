@@ -1,17 +1,35 @@
+import { readFile } from 'node:fs/promises';
+
+import { Actor, log } from 'apify';
+import { Dataset, gotScraping } from 'crawlee';
+import { CookieJar } from 'tough-cookie';
+
 process.env.CRAWLEE_DISABLE_SYSTEM_INFO_LOGGING = 'true';
 process.env.CRAWLEE_MEMORY_MB = '2048';
 process.env.CRAWLEE_SYSTEM_INFO_COLLECTION_INTERVAL_MS = '3600000';
 process.env.APIFY_DISABLE_MEMORY_AUTOSCALING = 'true';
 
-import { Actor, log } from 'apify';
-import { Dataset, gotScraping } from 'crawlee';
-import { readFile } from 'node:fs/promises';
-import { CookieJar } from 'tough-cookie';
-
 const USER_AGENTS = [
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0',
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+];
+
+const ACCEPT_LANGUAGES = [
+    'en-US,en;q=0.9',
+    'en-US,en;q=0.8',
+    'en-US,en;q=0.9,es;q=0.7',
+];
+
+const BLOCKED_STATUS_CODES = new Set([401, 403, 429, 503]);
+const BLOCKED_BODY_MARKERS = [
+    'access denied',
+    'captcha',
+    'attention required',
+    'cf-chl',
+    'cloudflare',
+    '/cdn-cgi/challenge',
+    'unusual traffic',
 ];
 
 const getRandomUserAgent = () => USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
@@ -196,11 +214,12 @@ const extractCategoryName = (listingData, pageUrl) => {
         || listingData?.breadcrumb
         || null;
 
-    const list = Array.isArray(crumbs)
-        ? crumbs
-        : Array.isArray(crumbs?.items)
-            ? crumbs.items
-            : null;
+    let list = null;
+    if (Array.isArray(crumbs)) {
+        list = crumbs;
+    } else if (Array.isArray(crumbs?.items)) {
+        list = crumbs.items;
+    }
 
     if (list?.length) {
         const last = list[list.length - 1];
@@ -405,16 +424,21 @@ const loadInputJsonDefaults = async () => {
     }
 };
 
-const makeHtmlHeaders = ({ userAgent }) => {
+const makeHtmlHeaders = ({ userAgent, referer, language }) => {
     const headers = {
         accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'accept-language': 'en-US,en;q=0.9',
+        'accept-language': language || ACCEPT_LANGUAGES[0],
         'cache-control': 'max-age=0',
         pragma: 'no-cache',
         'upgrade-insecure-requests': '1',
+        'sec-fetch-dest': 'document',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-site': 'none',
+        'sec-fetch-user': '?1',
     };
 
     if (userAgent) headers['user-agent'] = userAgent;
+    if (referer) headers.referer = referer;
     return headers;
 };
 
@@ -424,16 +448,31 @@ const decodeHtmlEntities = (value) => value
     .replace(/&amp;/g, '&')
     .replace(/&#39;|&apos;/g, '\'')
     .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
+    .replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (_, code) => {
+        const numeric = Number(code);
+        return Number.isFinite(numeric) ? String.fromCodePoint(numeric) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hexCode) => {
+        const numeric = Number.parseInt(hexCode, 16);
+        return Number.isFinite(numeric) ? String.fromCodePoint(numeric) : _;
+    });
+
+const isBlockedHtml = (html) => {
+    if (!html || typeof html !== 'string') return false;
+    const normalized = html.toLowerCase();
+    return BLOCKED_BODY_MARKERS.some((marker) => normalized.includes(marker));
+};
 
 const parsePreloadedStateFromHtml = (html) => {
     if (!html || typeof html !== 'string') return null;
 
-    const match = html.match(/<div[^>]*class="[^"]*bh-preloaded-data[^"]*"[^>]*data-data="([^"]+)"[^>]*>/i);
-    if (!match?.[1]) return null;
+    const match = html.match(/<div[^>]*\bbh-preloaded-data\b[^>]*\bdata-data=(["'])([\s\S]*?)\1[^>]*>/i);
+    const rawPayload = match?.[2];
+    if (!rawPayload) return null;
 
     try {
-        return JSON.parse(decodeHtmlEntities(match[1]));
+        return JSON.parse(decodeHtmlEntities(rawPayload));
     } catch {
         return null;
     }
@@ -444,56 +483,19 @@ const parseListingStateFromPreloadedState = (preloadedState) => {
         return { listingData: null, responseQuery: null };
     }
 
-    const listingData = preloadedState?.ListingStore?.response?.data;
-    const responseQuery = preloadedState?.ListingStore?.responseQuery || null;
+    const listingData = preloadedState?.ListingStore?.state?.response?.data
+        || preloadedState?.ListingStore?.response?.data
+        || null;
+
+    const responseQuery = preloadedState?.ListingStore?.state?.responseQuery
+        || preloadedState?.ListingStore?.responseQuery
+        || null;
+
     if (!Array.isArray(listingData?.items)) {
         return { listingData: null, responseQuery };
     }
 
     return { listingData, responseQuery };
-};
-
-const parseListingDataFromApiBody = (body) => {
-    if (!body) return null;
-
-    let parsed;
-    if (typeof body === 'string') {
-        try {
-            parsed = JSON.parse(body);
-        } catch {
-            return null;
-        }
-    } else {
-        parsed = body;
-    }
-
-    if (parsed?.data?.items && Array.isArray(parsed.data.items)) return parsed.data;
-    if (parsed?.items && Array.isArray(parsed.items)) return parsed;
-    if (parsed?.response?.data?.items && Array.isArray(parsed.response.data.items)) return parsed.response.data;
-    return null;
-};
-
-const makeCliReqId = (seedIndex, pageNumber) => {
-    const ts = Date.now();
-    const rand = Math.floor(Math.random() * 1000000);
-    return `api-${seedIndex}-${pageNumber}-${ts}-${rand}`;
-};
-
-const makeApiHeaders = ({ userAgent, referer }) => {
-    const headers = {
-        accept: 'application/json, text/plain, */*',
-        'accept-language': 'en-US,en;q=0.9',
-        'content-type': 'application/json',
-        origin: 'https://www.bhphotovideo.com',
-        referer,
-        'sec-fetch-dest': 'empty',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-site': 'same-origin',
-        'x-requested-with': 'XMLHttpRequest',
-    };
-
-    if (userAgent) headers['user-agent'] = userAgent;
-    return headers;
 };
 
 const resolveOptionalProxyConfiguration = async (proxyInput) => {
@@ -545,45 +547,91 @@ const getProxyUrl = async (proxyConfiguration) => {
     }
 };
 
+const resolveAutoHealingProxyConfiguration = async (proxyInput, primaryProxyConfiguration) => {
+    if (primaryProxyConfiguration) return undefined;
+
+    const autoProxyCandidate = await resolveOptionalProxyConfiguration({
+        useApifyProxy: true,
+        apifyProxyGroups: Array.isArray(proxyInput?.apifyProxyGroups) && proxyInput.apifyProxyGroups.length > 0
+            ? proxyInput.apifyProxyGroups
+            : ['RESIDENTIAL'],
+        apifyProxyCountry: typeof proxyInput?.apifyProxyCountry === 'string' ? proxyInput.apifyProxyCountry : '',
+    });
+
+    return autoProxyCandidate;
+};
+
+const buildProxyPlan = (primaryProxyConfiguration, autoProxyConfiguration) => {
+    const plan = [];
+    if (primaryProxyConfiguration) plan.push({ label: 'primary-proxy', proxyConfiguration: primaryProxyConfiguration });
+    plan.push({ label: primaryProxyConfiguration ? 'direct' : 'direct-primary', proxyConfiguration: undefined });
+
+    if (autoProxyConfiguration && autoProxyConfiguration !== primaryProxyConfiguration) {
+        plan.push({ label: 'auto-heal-apify-proxy', proxyConfiguration: autoProxyConfiguration });
+    }
+
+    return plan;
+};
+
 const fetchListingFromPageState = async ({
     pageUrl,
     userAgent,
     cookieJar,
-    proxyConfiguration,
+    proxyConfiguration: primaryProxyConfiguration,
+    autoProxyConfiguration,
 }) => {
-    const candidates = [...new Set([userAgent, undefined, ...USER_AGENTS])];
+    const candidates = [...new Set([userAgent, ...USER_AGENTS].filter(Boolean))];
+    const proxyPlan = buildProxyPlan(primaryProxyConfiguration, autoProxyConfiguration);
+    const languages = [...new Set(ACCEPT_LANGUAGES)];
     let lastStatus = 0;
+    let blockedSignals = 0;
 
     for (let attempt = 0; attempt < 3; attempt++) {
-        for (const candidateUserAgent of candidates) {
-            const headers = makeHtmlHeaders({ userAgent: candidateUserAgent });
-            const proxyUrl = await getProxyUrl(proxyConfiguration);
+        const referer = attempt > 0 ? pageUrl : undefined;
 
-            try {
-                const response = await gotScraping({
-                    url: pageUrl,
-                    method: 'GET',
-                    headers,
-                    cookieJar,
-                    proxyUrl,
-                    timeout: { request: 45000 },
-                    throwHttpErrors: false,
-                    http2: true,
+        for (const candidateUserAgent of candidates) {
+            for (const language of languages) {
+                const headers = makeHtmlHeaders({
+                    userAgent: candidateUserAgent,
+                    referer,
+                    language,
                 });
 
-                lastStatus = response?.statusCode || 0;
-                const preloadedState = parsePreloadedStateFromHtml(response?.body || '');
-                const { listingData, responseQuery } = parseListingStateFromPreloadedState(preloadedState);
+                for (const proxyAttempt of proxyPlan) {
+                    const proxyUrl = await getProxyUrl(proxyAttempt.proxyConfiguration);
 
-                if (listingData && Array.isArray(listingData.items)) {
-                    return {
-                        statusCode: lastStatus,
-                        listingData,
-                        responseQuery,
-                    };
+                    try {
+                        const response = await gotScraping({
+                            url: pageUrl,
+                            method: 'GET',
+                            headers,
+                            cookieJar,
+                            proxyUrl,
+                            timeout: { request: 45000 },
+                            throwHttpErrors: false,
+                            http2: true,
+                        });
+
+                        lastStatus = response?.statusCode || 0;
+                        const preloadedState = parsePreloadedStateFromHtml(response?.body || '');
+                        const { listingData, responseQuery } = parseListingStateFromPreloadedState(preloadedState);
+
+                        if (listingData && Array.isArray(listingData.items)) {
+                            return {
+                                statusCode: lastStatus,
+                                listingData,
+                                responseQuery,
+                                source: proxyAttempt.label,
+                            };
+                        }
+
+                        if (BLOCKED_STATUS_CODES.has(lastStatus) || isBlockedHtml(response?.body || '')) {
+                            blockedSignals++;
+                        }
+                    } catch {
+                        // Continue retries with alternate request fingerprint.
+                    }
                 }
-            } catch {
-                // Continue retries with alternate request fingerprint.
             }
         }
     }
@@ -592,53 +640,9 @@ const fetchListingFromPageState = async ({
         statusCode: lastStatus,
         listingData: null,
         responseQuery: null,
+        source: 'none',
+        blockedSignals,
     };
-};
-
-const fetchListingViaApiQuery = async ({
-    apiPath,
-    query,
-    state,
-    seedIndex,
-    pageNumber,
-    referer,
-    userAgent,
-    cookieJar,
-    proxyConfiguration,
-}) => {
-    if (!apiPath || typeof apiPath !== 'string') return { statusCode: 0, listingData: null };
-
-    const proxyUrl = await getProxyUrl(proxyConfiguration);
-    const apiBase = new URL(apiPath, 'https://www.bhphotovideo.com').toString();
-    const separator = apiBase.includes('?') ? '&' : '?';
-    const apiUrl = `${apiBase}${separator}aperture=1&cliReqId=${encodeURIComponent(makeCliReqId(seedIndex, pageNumber))}`;
-
-    try {
-        const response = await gotScraping({
-            url: apiUrl,
-            method: 'POST',
-            headers: makeApiHeaders({ userAgent, referer }),
-            cookieJar,
-            proxyUrl,
-            timeout: { request: 45000 },
-            throwHttpErrors: false,
-            http2: true,
-            json: {
-                query,
-                state: state && typeof state === 'object' ? state : {},
-            },
-        });
-
-        return {
-            statusCode: response?.statusCode || 0,
-            listingData: parseListingDataFromApiBody(response?.body),
-        };
-    } catch {
-        return {
-            statusCode: 0,
-            listingData: null,
-        };
-    }
 };
 
 const pruneEmpty = (value) => {
@@ -727,6 +731,7 @@ const mapListingItem = (item, pageUrl, listingCategory) => {
         description: stockDescription,
         inStockFlag: stockInStockFlag,
     });
+    const reviews = Number(item.reviewInfo?.reviewCount || item.reviewsStats?.reviewCount || item.reviewCount || 0);
 
     return {
         name: item.core?.shortDescription || item.core?.brandSeriesModel || item.name || null,
@@ -748,11 +753,7 @@ const mapListingItem = (item, pageUrl, listingCategory) => {
             : null,
         in_stock: stockResolution.in_stock,
         stock_availability: stockResolution.stock_availability,
-        reviews: item.reviewInfo?.reviewCount
-            ? Number(item.reviewInfo.reviewCount)
-            : (item.reviewsStats?.reviewCount
-                ? Number(item.reviewsStats.reviewCount)
-                : (item.reviewCount ? Number(item.reviewCount) : 0)),
+        reviews,
         rating: item.reviewsStats?.reviewRating ? Number(item.reviewsStats.reviewRating) : null,
         featured_image: uniqueImages[0] || null,
         images: uniqueImages,
@@ -817,6 +818,7 @@ Actor.main(async () => {
     log.info(`Run limits: products=${resultsTargetLabel}, max_pages=${MAX_PAGES}`);
 
     const proxyConfiguration = await resolveOptionalProxyConfiguration(proxyInput);
+    const autoProxyConfiguration = await resolveAutoHealingProxyConfiguration(proxyInput, proxyConfiguration);
 
     const inputUrls = normalizeInputStartUrls({ startUrls });
     if (inputUrls.length === 0) {
@@ -840,27 +842,24 @@ Actor.main(async () => {
             userAgent: sessionUserAgent,
             cookieJar,
             proxyConfiguration,
+            autoProxyConfiguration,
         });
 
-        let listingData = firstPageResult.listingData;
-        const responseQuery = firstPageResult.responseQuery;
+        let { listingData } = firstPageResult;
 
         if (!listingData || !Array.isArray(listingData.items)) {
-            log.info(`No API payload detected on seed URL (status=${firstPageResult.statusCode || 'n/a'}): ${seedUrl}`);
+            const blockedLabel = firstPageResult.blockedSignals > 0 ? `blocked-signals=${firstPageResult.blockedSignals}` : 'no-blocked-signals';
+            log.info(`No listing payload on seed URL (status=${firstPageResult.statusCode || 'n/a'}, ${blockedLabel}): ${seedUrl}`);
             continue;
         }
 
-        const apiPath = typeof responseQuery?.type === 'string' ? responseQuery.type : null;
-        const queryTemplate = responseQuery?.query && typeof responseQuery.query === 'object' ? responseQuery.query : null;
-        const stateTemplate = responseQuery?.state && typeof responseQuery.state === 'object' ? responseQuery.state : {};
-
         let pageNumber = Number(listingData.pageNumber) || 1;
         let currentPageUrl = seedUrl;
-        let currentSource = 'api-page-state';
+        let currentSource = firstPageResult.source || 'page-state';
 
         while (pagesVisited < MAX_PAGES && saved < RESULTS_WANTED) {
             const listingCategory = extractCategoryName(listingData, currentPageUrl);
-            const items = listingData.items;
+            const { items } = listingData;
             const pageNoFromApi = Number(listingData.pageNumber || pageNumber) || pageNumber;
             const itemsPerPage = Number(listingData.itemsPerPage || items.length) || items.length || 0;
             const totalCount = Number(listingData.count) || null;
@@ -898,51 +897,21 @@ Actor.main(async () => {
             const nextPage = pageNoFromApi + 1;
             const nextPageUrl = buildPaginatedListingUrl(seedUrl, nextPage);
 
-            let nextListingData = null;
-            let nextSource = null;
+            if (!nextPageUrl || nextPageUrl === currentPageUrl) break;
 
-            if (apiPath && queryTemplate) {
-                const nextQuery = {
-                    ...queryTemplate,
-                    pageNumber: nextPage,
-                };
+            const nextPageResult = await fetchListingFromPageState({
+                pageUrl: nextPageUrl,
+                userAgent: sessionUserAgent,
+                cookieJar,
+                proxyConfiguration,
+                autoProxyConfiguration,
+            });
 
-                const nextPageResult = await fetchListingViaApiQuery({
-                    apiPath,
-                    query: nextQuery,
-                    state: stateTemplate,
-                    seedIndex: seedIndex + 1,
-                    pageNumber: nextPage,
-                    referer: currentPageUrl,
-                    userAgent: sessionUserAgent,
-                    cookieJar,
-                    proxyConfiguration,
-                });
-
-                if (nextPageResult.listingData && Array.isArray(nextPageResult.listingData.items)) {
-                    nextListingData = nextPageResult.listingData;
-                    nextSource = 'api-query';
-                }
+            if (!nextPageResult.listingData || !Array.isArray(nextPageResult.listingData.items)) {
+                break;
             }
 
-            if (!nextListingData) {
-                if (!nextPageUrl || nextPageUrl === currentPageUrl) break;
-
-                const nextPageResult = await fetchListingFromPageState({
-                    pageUrl: nextPageUrl,
-                    userAgent: sessionUserAgent,
-                    cookieJar,
-                    proxyConfiguration,
-                });
-
-                if (!nextPageResult.listingData || !Array.isArray(nextPageResult.listingData.items)) {
-                    break;
-                }
-
-                nextListingData = nextPageResult.listingData;
-                nextSource = 'api-page-state';
-            }
-
+            const nextListingData = nextPageResult.listingData;
             const returnedPageNumber = Number(nextListingData.pageNumber || nextPage);
             if (Number.isFinite(returnedPageNumber) && returnedPageNumber <= pageNoFromApi) {
                 break;
@@ -951,7 +920,7 @@ Actor.main(async () => {
             listingData = nextListingData;
             pageNumber = returnedPageNumber;
             currentPageUrl = buildPaginatedListingUrl(seedUrl, returnedPageNumber);
-            currentSource = nextSource || currentSource;
+            currentSource = nextPageResult.source || currentSource;
         }
     }
 
