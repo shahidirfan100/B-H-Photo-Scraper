@@ -28,15 +28,6 @@
       "editor": "number",
       "default": 3,
       "prefill": 3
-    },
-    "proxyConfiguration": {
-      "title": "Proxy configuration",
-      "type": "object",
-      "description": "Optional proxy settings. Enable Apify Proxy or provide custom proxy URLs only if you need it.",
-      "editor": "proxy",
-      "default": {
-        "useApifyProxy": false
-      }
     }
   },
   "required": [],
