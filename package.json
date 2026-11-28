@@ -1,14 +1,11 @@
 {
   "name": "bh-photo-scraper",
-  "version": "1.0",
-  "description": "Lightweight B&H Photo product scraper using Cheerio (Crawlee + gotScraping).",
+  "version": "1.1",
+  "description": "B&H Photo product scraper. Reads the listing state exposed by B&H Photo listing pages in a real browser.",
   "type": "module",
   "dependencies": {
-    "apify": "^3.7.0",
-    "cheerio": "^1.2.0",
-    "crawlee": "^3.16.0",
-    "got-scraping": "^4.2.1",
-    "tough-cookie": "^6.0.1"
+    "apify": "^3.8.0",
+    "playwright": "^1.65.1"
   },
   "scripts": {
     "start": "node src/main.js",
@@ -22,8 +19,8 @@
   "license": "ISC",
   "devDependencies": {
     "@apify/eslint-config": "^2.0.6",
-    "eslint": "^9.39.0",
-    "eslint-config-prettier": "^10.1.8",
-    "prettier": "^3.8.3"
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.1.9",
+    "prettier": "^3.10.1"
   }
 }

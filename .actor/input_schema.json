@@ -1,35 +1,55 @@
 {
   "title": "B&H Photo Scraper",
-  "description": "Scrape products from B&H Photo using listing API/page state. Provide URLs via `startUrls`.",
+  "description": "Scrape products from B&H Photo category, collection, or search result pages.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
     "startUrls": {
       "title": "Start URLs",
       "type": "array",
-      "description": "B&H listing URLs to scrape (category, collection, or search result pages).",
+      "description": "B&H Photo listing URLs to scrape (category, collection, or search result pages).",
       "editor": "requestListSources",
-      "prefill": [{ "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282" }]
+      "prefill": [
+        {
+          "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282"
+        }
+      ],
+      "default": [
+        {
+          "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282"
+        }
+      ]
     },
     "results_wanted": {
       "title": "Maximum number of products",
       "type": "integer",
-      "description": "Maximum number of products to collect. Use 0 (or leave empty in API input) for no product limit.",
+      "description": "Maximum number of products to collect. Use 0 for no product limit.",
       "minimum": 0,
       "default": 20,
-      "prefill": 20,
       "editor": "number"
     },
     "max_pages": {
       "title": "Maximum number of pages",
       "type": "integer",
-      "description": "A safety cap on the number of search result pages to visit.",
+      "description": "A safety cap on the number of search result pages to visit per starting URL.",
       "minimum": 1,
+      "maximum": 200,
       "editor": "number",
-      "default": 3,
-      "prefill": 3
+      "default": 3
+    },
+    "proxyConfiguration": {
+      "title": "Proxy configuration",
+      "type": "object",
+      "description": "Proxy for browser sessions. Defaults to Apify Residential (US) because B&H Photo challenges direct connections. Set an empty object to run without a proxy, or pick another Apify proxy group.",
+      "editor": "proxy",
+      "default": {
+        "useApifyProxy": true,
+        "apifyProxyGroups": [
+          "RESIDENTIAL"
+        ],
+        "apifyProxyCountry": "US"
+      }
     }
   },
-  "required": [],
-  "additionalProperties": true
+  "required": []
 }

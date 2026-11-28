@@ -1,38 +1,11 @@
-import { readFile } from 'node:fs/promises';
+import { Actor, Dataset, log } from 'apify';
+import { chromium } from 'playwright';
 
-import { Actor, log } from 'apify';
-import { Dataset, gotScraping } from 'crawlee';
-import { CookieJar } from 'tough-cookie';
+const CHROME_EXECUTABLE_PATH = process.env.APIFY_CHROME_EXECUTABLE_PATH || undefined;
 
-process.env.CRAWLEE_DISABLE_SYSTEM_INFO_LOGGING = 'true';
-process.env.CRAWLEE_MEMORY_MB = '2048';
-process.env.CRAWLEE_SYSTEM_INFO_COLLECTION_INTERVAL_MS = '3600000';
-process.env.APIFY_DISABLE_MEMORY_AUTOSCALING = 'true';
-
-const USER_AGENTS = [
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0',
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
-    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
-];
-
-const ACCEPT_LANGUAGES = [
-    'en-US,en;q=0.9',
-    'en-US,en;q=0.8',
-    'en-US,en;q=0.9,es;q=0.7',
-];
-
-const BLOCKED_STATUS_CODES = new Set([401, 403, 429, 503]);
-const BLOCKED_BODY_MARKERS = [
-    'access denied',
-    'captcha',
-    'attention required',
-    'cf-chl',
-    'cloudflare',
-    '/cdn-cgi/challenge',
-    'unusual traffic',
-];
-
-const getRandomUserAgent = () => USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+// Cloudflare challenges every non-browser client on bhphotovideo.com, so the
+// listing state is read from a real browser page instead of raw HTTP.
+const LISTING_STATE_TIMEOUT_MS = 45000;
 
 const clampInt = (value, { min, max, defaultValue }) => {
     const num = Number.isFinite(Number(value)) ? Number(value) : defaultValue;
@@ -89,7 +62,8 @@ const pickString = (...values) => {
 const pickNameFromObject = (value) => {
     if (!value) return null;
     if (typeof value === 'string') return pickString(value);
-    if (typeof value === 'object') return pickString(value.name, value.label, value.title, value.displayName, value.value);
+    if (typeof value === 'object')
+        return pickString(value.name, value.label, value.title, value.displayName, value.value);
     return null;
 };
 
@@ -164,7 +138,8 @@ const inferBrandFromName = (name) => {
     let cleaned = String(name).replace(/\s+/g, ' ').trim();
     if (!cleaned) return null;
 
-    const prefixRe = /^(used|refurbished|open box|pre-owned|preowned|previously owned|demo|like-new|factory refurbished)\s+/i;
+    const prefixRe =
+        /^(used|refurbished|open box|pre-owned|preowned|previously owned|demo|like-new|factory refurbished)\s+/i;
     cleaned = cleaned.replace(prefixRe, '').trim();
     if (!cleaned) return null;
 
@@ -207,12 +182,13 @@ const extractCategoryName = (listingData, pageUrl) => {
         if (cleaned) return cleaned;
     }
 
-    const crumbs = listingData?.breadcrumbs
-        || listingData?.breadCrumbs
-        || listingData?.breadcrumbList
-        || listingData?.breadCrumbList
-        || listingData?.breadcrumb
-        || null;
+    const crumbs =
+        listingData?.breadcrumbs ||
+        listingData?.breadCrumbs ||
+        listingData?.breadcrumbList ||
+        listingData?.breadCrumbList ||
+        listingData?.breadcrumb ||
+        null;
 
     let list = null;
     if (Array.isArray(crumbs)) {
@@ -261,9 +237,7 @@ const extractBrand = (item) => {
 
     if (fromItem) return fromItem;
 
-    return inferBrandFromName(
-        pickString(core.shortDescription, core.brandSeriesModel, core.skuName, item?.name),
-    );
+    return inferBrandFromName(pickString(core.shortDescription, core.brandSeriesModel, core.skuName, item?.name));
 };
 
 const normalizeStockToken = (value) => {
@@ -279,11 +253,7 @@ const normalizeStockToken = (value) => {
 const normalizeStockText = (value) => {
     if (!value || typeof value !== 'string') return '';
 
-    return value
-        .toUpperCase()
-        .replace(/[-_]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+    return value.toUpperCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
 };
 
 const textIncludesAny = (text, patterns) => patterns.some((pattern) => text.includes(pattern));
@@ -292,20 +262,18 @@ const stockStateToInStock = (stockAvailability) => {
     if (!stockAvailability) return null;
     if (['in_stock', 'limited_stock'].includes(stockAvailability)) return true;
 
-    if (['out_of_stock', 'discontinued', 'coming_soon', 'preorder', 'backorder', 'special_order'].includes(stockAvailability)) {
+    if (
+        ['out_of_stock', 'discontinued', 'coming_soon', 'preorder', 'backorder', 'special_order'].includes(
+            stockAvailability,
+        )
+    ) {
         return false;
     }
 
     return null;
 };
 
-const resolveStockAvailability = ({
-    status,
-    message,
-    description,
-    inStockFlag,
-    fallbackText,
-} = {}) => {
+const resolveStockAvailability = ({ status, message, description, inStockFlag, fallbackText } = {}) => {
     const normalizedStatus = normalizeStockToken(status);
     const normalizedText = normalizeStockText([message, description, fallbackText].filter(Boolean).join(' | '));
 
@@ -330,7 +298,15 @@ const resolveStockAvailability = ({
             return { stock_availability: 'special_order', in_stock: false };
         }
 
-        if (textIncludesAny(normalizedText, ['OUT OF STOCK', 'TEMPORARILY OUT OF STOCK', 'SOLD OUT', 'UNAVAILABLE', 'NOT AVAILABLE'])) {
+        if (
+            textIncludesAny(normalizedText, [
+                'OUT OF STOCK',
+                'TEMPORARILY OUT OF STOCK',
+                'SOLD OUT',
+                'UNAVAILABLE',
+                'NOT AVAILABLE',
+            ])
+        ) {
             return { stock_availability: 'out_of_stock', in_stock: false };
         }
 
@@ -404,9 +380,7 @@ const buildPaginatedListingUrl = (rawUrl, pageNumber) => {
         let path = u.pathname.replace(/\/pn\/\d+\/?$/i, '');
         if (path.endsWith('/')) path = path.slice(0, -1);
 
-        u.pathname = pageNumber > 1
-            ? `${path}/pn/${pageNumber}`
-            : (path || '/');
+        u.pathname = pageNumber > 1 ? `${path}/pn/${pageNumber}` : path || '/';
 
         return u.toString();
     } catch {
@@ -414,237 +388,116 @@ const buildPaginatedListingUrl = (rawUrl, pageNumber) => {
     }
 };
 
-const loadInputJsonDefaults = async () => {
-    try {
-        const raw = await readFile('INPUT.json', 'utf8');
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-        return {};
+// Runs inside the page. The listing store is exposed as a JS global on healthy
+// pages and only as SSR data in the preloaded div when hydration does not run.
+const readListingState = () => {
+    // eslint-disable-next-line no-underscore-dangle -- B&H page global
+    const fromGlobal = window.__PRELOADED_DATA?.ListingStore?.state?.response?.data;
+    if (fromGlobal && Array.isArray(fromGlobal.items)) return fromGlobal;
+
+    for (const element of document.querySelectorAll('.bh-preloaded-data[data-data]')) {
+        try {
+            const fromAttribute = JSON.parse(element.getAttribute('data-data'))?.ListingStore?.state?.response?.data;
+            if (fromAttribute && Array.isArray(fromAttribute.items)) return fromAttribute;
+        } catch {
+            // A preloaded block that is not JSON is not the listing store.
+        }
     }
+
+    return null;
 };
 
-const makeHtmlHeaders = ({ userAgent, referer, language }) => {
-    const headers = {
-        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'accept-language': language || ACCEPT_LANGUAGES[0],
-        'cache-control': 'max-age=0',
-        pragma: 'no-cache',
-        'upgrade-insecure-requests': '1',
-        'sec-fetch-dest': 'document',
-        'sec-fetch-mode': 'navigate',
-        'sec-fetch-site': 'none',
-        'sec-fetch-user': '?1',
-    };
-
-    if (userAgent) headers['user-agent'] = userAgent;
-    if (referer) headers.referer = referer;
-    return headers;
-};
-
-const decodeHtmlEntities = (value) => value
-    .replace(/&quot;/g, '"')
-    .replace(/&#34;/g, '"')
-    .replace(/&amp;/g, '&')
-    .replace(/&#39;|&apos;/g, '\'')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_, code) => {
-        const numeric = Number(code);
-        return Number.isFinite(numeric) ? String.fromCodePoint(numeric) : _;
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_, hexCode) => {
-        const numeric = Number.parseInt(hexCode, 16);
-        return Number.isFinite(numeric) ? String.fromCodePoint(numeric) : _;
-    });
-
-const isBlockedHtml = (html) => {
-    if (!html || typeof html !== 'string') return false;
-    const normalized = html.toLowerCase();
-    return BLOCKED_BODY_MARKERS.some((marker) => normalized.includes(marker));
-};
-
-const parsePreloadedStateFromHtml = (html) => {
-    if (!html || typeof html !== 'string') return null;
-
-    const match = html.match(/<div[^>]*\bbh-preloaded-data\b[^>]*\bdata-data=(["'])([\s\S]*?)\1[^>]*>/i);
-    const rawPayload = match?.[2];
-    if (!rawPayload) return null;
-
+const waitForListingState = async (page, timeout) => {
     try {
-        return JSON.parse(decodeHtmlEntities(rawPayload));
+        await page.waitForFunction(readListingState, undefined, { timeout });
     } catch {
         return null;
     }
+
+    return page.evaluate(readListingState).catch(() => null);
 };
 
-const parseListingStateFromPreloadedState = (preloadedState) => {
-    if (!preloadedState || typeof preloadedState !== 'object') {
-        return { listingData: null, responseQuery: null };
+const loadListingState = async (page, url, maxAttempts = 3) => {
+    let statusCode = 0;
+    let blocked = false;
+    let title = '';
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+            const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: LISTING_STATE_TIMEOUT_MS });
+            statusCode = response?.status() ?? 0;
+        } catch (error) {
+            log.warning(`Navigation to ${url} failed: ${error.message.split('\n')[0]}`);
+            await page.waitForTimeout(2000);
+            continue;
+        }
+
+        const listingData = await waitForListingState(page, 20000);
+        if (listingData) {
+            return { statusCode, listingData, blocked: false };
+        }
+
+        title = await page.title().catch(() => '');
+        blocked = /just a moment|access denied|attention required/i.test(title);
+        if (!blocked) break;
+
+        // The challenge solves itself in a real browser; a fresh request then gets the page.
+        log.warning(`Cloudflare challenge on ${url}, retry ${attempt + 1}/${maxAttempts}`);
+        await page.waitForTimeout(5000);
     }
 
-    const listingData = preloadedState?.ListingStore?.state?.response?.data
-        || preloadedState?.ListingStore?.response?.data
-        || null;
-
-    const responseQuery = preloadedState?.ListingStore?.state?.responseQuery
-        || preloadedState?.ListingStore?.responseQuery
-        || null;
-
-    if (!Array.isArray(listingData?.items)) {
-        return { listingData: null, responseQuery };
-    }
-
-    return { listingData, responseQuery };
+    return { statusCode, listingData: null, blocked, title };
 };
 
-const resolveOptionalProxyConfiguration = async (proxyInput) => {
-    if (!proxyInput || typeof proxyInput !== 'object') return undefined;
-
-    const customProxyUrls = Array.isArray(proxyInput.proxyUrls)
-        ? proxyInput.proxyUrls.filter((entry) => typeof entry === 'string' && entry.trim())
-        : [];
-
-    if (customProxyUrls.length > 0) {
-        return {
-            newUrl: async () => customProxyUrls[Math.floor(Math.random() * customProxyUrls.length)],
-        };
-    }
-
-    if (proxyInput.useApifyProxy !== true) return undefined;
-    const proxyPassword = process.env.APIFY_PROXY_PASSWORD;
-    if (!proxyPassword) return undefined;
-
-    const proxyHostname = process.env.APIFY_PROXY_HOSTNAME || 'proxy.apify.com';
-    const proxyPort = process.env.APIFY_PROXY_PORT || '8000';
-    const groups = Array.isArray(proxyInput.apifyProxyGroups)
-        ? proxyInput.apifyProxyGroups.filter((entry) => typeof entry === 'string' && entry.trim())
-        : [];
-    const country = typeof proxyInput.apifyProxyCountry === 'string' && proxyInput.apifyProxyCountry.trim()
-        ? proxyInput.apifyProxyCountry.trim()
-        : '';
-
-    return {
-        newUrl: async () => {
-            const sessionToken = Math.random().toString(36).slice(2, 10);
-            const usernameParts = [`session-${sessionToken}`];
-            if (groups.length > 0) usernameParts.push(`groups-${groups.join('+')}`);
-            if (country) usernameParts.push(`country-${country}`);
-
-            const username = usernameParts.join(',');
-            return `http://${username}:${proxyPassword}@${proxyHostname}:${proxyPort}`;
-        },
-    };
-};
-
-const getProxyUrl = async (proxyConfiguration) => {
-    if (!proxyConfiguration || typeof proxyConfiguration.newUrl !== 'function') return undefined;
+const parseProxyUrl = (proxyUrl) => {
+    if (!proxyUrl) return undefined;
 
     try {
-        return await proxyConfiguration.newUrl();
+        const u = new URL(proxyUrl);
+        return {
+            server: `${u.protocol}//${u.host}`,
+            username: decodeURIComponent(u.username) || undefined,
+            password: decodeURIComponent(u.password) || undefined,
+        };
     } catch {
         return undefined;
     }
 };
 
-const resolveAutoHealingProxyConfiguration = async (proxyInput, primaryProxyConfiguration) => {
-    if (primaryProxyConfiguration) return undefined;
+// Returns a factory so a failed session can be retried on a fresh proxy IP.
+const createProxyFactory = async (proxyInput) => {
+    if (!proxyInput || typeof proxyInput !== 'object') return null;
 
-    const autoProxyCandidate = await resolveOptionalProxyConfiguration({
-        useApifyProxy: true,
-        apifyProxyGroups: Array.isArray(proxyInput?.apifyProxyGroups) && proxyInput.apifyProxyGroups.length > 0
-            ? proxyInput.apifyProxyGroups
-            : ['RESIDENTIAL'],
-        apifyProxyCountry: typeof proxyInput?.apifyProxyCountry === 'string' ? proxyInput.apifyProxyCountry : '',
-    });
-
-    return autoProxyCandidate;
-};
-
-const buildProxyPlan = (primaryProxyConfiguration, autoProxyConfiguration) => {
-    const plan = [];
-    if (primaryProxyConfiguration) plan.push({ label: 'primary-proxy', proxyConfiguration: primaryProxyConfiguration });
-    plan.push({ label: primaryProxyConfiguration ? 'direct' : 'direct-primary', proxyConfiguration: undefined });
-
-    if (autoProxyConfiguration && autoProxyConfiguration !== primaryProxyConfiguration) {
-        plan.push({ label: 'auto-heal-apify-proxy', proxyConfiguration: autoProxyConfiguration });
+    const customProxyUrls = Array.isArray(proxyInput.proxyUrls)
+        ? proxyInput.proxyUrls.filter((entry) => typeof entry === 'string' && entry.trim())
+        : [];
+    if (customProxyUrls.length > 0) {
+        log.info('Proxy: custom proxy URL');
+        return async () => parseProxyUrl(customProxyUrls[Math.floor(Math.random() * customProxyUrls.length)]);
     }
 
-    return plan;
-};
+    if (proxyInput.useApifyProxy !== true) return null;
 
-const fetchListingFromPageState = async ({
-    pageUrl,
-    userAgent,
-    cookieJar,
-    proxyConfiguration: primaryProxyConfiguration,
-    autoProxyConfiguration,
-}) => {
-    const candidates = [...new Set([userAgent, ...USER_AGENTS].filter(Boolean))];
-    const proxyPlan = buildProxyPlan(primaryProxyConfiguration, autoProxyConfiguration);
-    const languages = [...new Set(ACCEPT_LANGUAGES)];
-    let lastStatus = 0;
-    let blockedSignals = 0;
-
-    for (let attempt = 0; attempt < 3; attempt++) {
-        const referer = attempt > 0 ? pageUrl : undefined;
-
-        for (const candidateUserAgent of candidates) {
-            for (const language of languages) {
-                const headers = makeHtmlHeaders({
-                    userAgent: candidateUserAgent,
-                    referer,
-                    language,
-                });
-
-                for (const proxyAttempt of proxyPlan) {
-                    const proxyUrl = await getProxyUrl(proxyAttempt.proxyConfiguration);
-
-                    try {
-                        const response = await gotScraping({
-                            url: pageUrl,
-                            method: 'GET',
-                            headers,
-                            cookieJar,
-                            proxyUrl,
-                            timeout: { request: 45000 },
-                            throwHttpErrors: false,
-                            http2: true,
-                        });
-
-                        lastStatus = response?.statusCode || 0;
-                        const preloadedState = parsePreloadedStateFromHtml(response?.body || '');
-                        const { listingData, responseQuery } = parseListingStateFromPreloadedState(preloadedState);
-
-                        if (listingData && Array.isArray(listingData.items)) {
-                            return {
-                                statusCode: lastStatus,
-                                listingData,
-                                responseQuery,
-                                source: proxyAttempt.label,
-                            };
-                        }
-
-                        if (BLOCKED_STATUS_CODES.has(lastStatus) || isBlockedHtml(response?.body || '')) {
-                            blockedSignals++;
-                        }
-                    } catch {
-                        // Continue retries with alternate request fingerprint.
-                    }
-                }
-            }
-        }
+    let proxyConfiguration;
+    try {
+        proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
+    } catch (error) {
+        log.warning(`Proxy: Apify proxy setup failed (${error.message}), running without proxy`);
+        return null;
+    }
+    if (!proxyConfiguration?.newUrl) {
+        log.warning('Proxy: Apify proxy requested but no proxy URL was issued, running without proxy');
+        return null;
     }
 
-    return {
-        statusCode: lastStatus,
-        listingData: null,
-        responseQuery: null,
-        source: 'none',
-        blockedSignals,
+    log.info('Proxy: Apify proxy session');
+    return async () => {
+        const sessionId = `bh${Math.random().toString(36).slice(2, 10)}`;
+        const proxyUrl = await proxyConfiguration.newUrl(sessionId).catch(() => null);
+        if (!proxyUrl) log.warning('Proxy: no proxy URL for this session, using a direct connection');
+        return parseProxyUrl(proxyUrl);
     };
 };
-
 const pruneEmpty = (value) => {
     if (value === null || value === undefined) return undefined;
     if (typeof value === 'number' && Number.isNaN(value)) return undefined;
@@ -655,9 +508,7 @@ const pruneEmpty = (value) => {
     }
 
     if (Array.isArray(value)) {
-        const cleaned = value
-            .map((entry) => pruneEmpty(entry))
-            .filter((entry) => entry !== undefined);
+        const cleaned = value.map((entry) => pruneEmpty(entry)).filter((entry) => entry !== undefined);
 
         const seenPrimitive = new Set();
         const deduped = [];
@@ -721,9 +572,18 @@ const mapListingItem = (item, pageUrl, listingCategory) => {
     const uniqueImages = [...new Set(allImages.filter(Boolean))];
 
     const stockStatus = item.stockInfo?.status || item.availabilityInfo?.status || item.availability?.status || null;
-    const stockMessage = item.stockInfo?.statusMessage || item.availabilityInfo?.statusMessage || item.availability?.statusMessage || null;
-    const stockDescription = item.stockInfo?.statusDescription || item.availabilityInfo?.statusDescription || item.availability?.statusDescription || null;
-    const stockInStockFlag = item.stockInfo?.inStock ?? item.availabilityInfo?.inStock ?? item.availability?.inStock ?? null;
+    const stockMessage =
+        item.stockInfo?.statusMessage ||
+        item.availabilityInfo?.statusMessage ||
+        item.availability?.statusMessage ||
+        null;
+    const stockDescription =
+        item.stockInfo?.statusDescription ||
+        item.availabilityInfo?.statusDescription ||
+        item.availability?.statusDescription ||
+        null;
+    const stockInStockFlag =
+        item.stockInfo?.inStock ?? item.availabilityInfo?.inStock ?? item.availability?.inStock ?? null;
 
     const stockResolution = resolveStockAvailability({
         status: stockStatus,
@@ -746,10 +606,10 @@ const mapListingItem = (item, pageUrl, listingCategory) => {
         category: listingCategory,
         category_path: Array.isArray(item.categoryInfo?.primaryCategoryPath)
             ? item.categoryInfo.primaryCategoryPath.map((categoryEntry) => ({
-                id: categoryEntry?.id ?? null,
-                name: categoryEntry?.name ?? null,
-                url: categoryEntry?.url ? toAbs(categoryEntry.url, pageUrl) : null,
-            }))
+                  id: categoryEntry?.id ?? null,
+                  name: categoryEntry?.name ?? null,
+                  url: categoryEntry?.url ? toAbs(categoryEntry.url, pageUrl) : null,
+              }))
             : null,
         in_stock: stockResolution.in_stock,
         stock_availability: stockResolution.stock_availability,
@@ -793,136 +653,154 @@ const mapListingItem = (item, pageUrl, listingCategory) => {
 };
 
 Actor.main(async () => {
-    log.info('Actor started ✅ (fully API-based listing extraction)');
+    log.info('Actor started: reading B&H Photo listing state from browser pages');
 
     const input = (await Actor.getInput()) || {};
-    const inputDefaults = await loadInputJsonDefaults();
-
-    const inputHasStartUrls = Array.isArray(input.startUrls) && input.startUrls.some((entry) => {
-        const candidate = typeof entry === 'string' ? entry : entry?.url;
-        return typeof candidate === 'string' && candidate.trim().length > 0;
-    });
-
-    const {
-        startUrls = inputHasStartUrls ? input.startUrls : inputDefaults.startUrls,
-        results_wanted = inputDefaults.results_wanted,
-        max_pages = inputDefaults.max_pages,
-        proxyConfiguration: proxyInput = input.proxyConfiguration ?? inputDefaults.proxyConfiguration,
-    } = input;
-
-    const resultsLimit = parseResultsLimit(results_wanted, 20);
+    const resultsLimit = parseResultsLimit(input.results_wanted, 20);
     const RESULTS_WANTED = resultsLimit ?? Number.POSITIVE_INFINITY;
     const resultsTargetLabel = Number.isFinite(RESULTS_WANTED) ? RESULTS_WANTED : 'unlimited';
-    const MAX_PAGES = clampInt(max_pages, { min: 1, max: 200, defaultValue: 3 });
+    const MAX_PAGES = clampInt(input.max_pages, { min: 1, max: 200, defaultValue: 3 });
+    const inputUrls = normalizeInputStartUrls({ startUrls: input.startUrls });
+
+    if (inputUrls.length === 0) {
+        throw new Error('Missing start URLs. Provide `startUrls` in the Actor input.');
+    }
 
     log.info(`Run limits: products=${resultsTargetLabel}, max_pages=${MAX_PAGES}`);
 
-    const proxyConfiguration = await resolveOptionalProxyConfiguration(proxyInput);
-    const autoProxyConfiguration = await resolveAutoHealingProxyConfiguration(proxyInput, proxyConfiguration);
-
-    const inputUrls = normalizeInputStartUrls({ startUrls });
-    if (inputUrls.length === 0) {
-        throw new Error('Missing start URLs. Provide `startUrls` in actor input or INPUT.json.');
-    }
+    const createProxy = await createProxyFactory(input.proxyConfiguration);
+    const browser = await chromium.launch({
+        executablePath: CHROME_EXECUTABLE_PATH,
+        headless: false,
+        args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
+    });
 
     const seenProducts = new Set();
     let saved = 0;
+    let diagnostics = null;
 
-    for (let seedIndex = 0; seedIndex < inputUrls.length; seedIndex++) {
-        if (saved >= RESULTS_WANTED) break;
-
-        const seedUrl = inputUrls[seedIndex];
-        const sessionUserAgent = getRandomUserAgent();
-        const cookieJar = new CookieJar();
-        let totalPagesHint = null;
-        let pagesVisited = 0;
-
-        const firstPageResult = await fetchListingFromPageState({
-            pageUrl: seedUrl,
-            userAgent: sessionUserAgent,
-            cookieJar,
-            proxyConfiguration,
-            autoProxyConfiguration,
-        });
-
-        let { listingData } = firstPageResult;
-
-        if (!listingData || !Array.isArray(listingData.items)) {
-            const blockedLabel = firstPageResult.blockedSignals > 0 ? `blocked-signals=${firstPageResult.blockedSignals}` : 'no-blocked-signals';
-            log.info(`No listing payload on seed URL (status=${firstPageResult.statusCode || 'n/a'}, ${blockedLabel}): ${seedUrl}`);
-            continue;
-        }
-
-        let pageNumber = Number(listingData.pageNumber) || 1;
-        let currentPageUrl = seedUrl;
-        let currentSource = firstPageResult.source || 'page-state';
-
-        while (pagesVisited < MAX_PAGES && saved < RESULTS_WANTED) {
-            const listingCategory = extractCategoryName(listingData, currentPageUrl);
-            const { items } = listingData;
-            const pageNoFromApi = Number(listingData.pageNumber || pageNumber) || pageNumber;
-            const itemsPerPage = Number(listingData.itemsPerPage || items.length) || items.length || 0;
-            const totalCount = Number(listingData.count) || null;
-
-            if (totalCount && itemsPerPage) {
-                totalPagesHint = Math.ceil(totalCount / itemsPerPage);
-            }
-
-            const toPush = [];
-            for (const item of items) {
-                if (saved >= RESULTS_WANTED) break;
-
-                const mapped = mapListingItem(item, currentPageUrl, listingCategory);
-                const cleaned = pruneEmpty(mapped);
-                if (!cleaned || !cleaned.name) continue;
-
-                const dedupeKey = buildProductKey(cleaned);
-                if (!dedupeKey || seenProducts.has(dedupeKey)) continue;
-                seenProducts.add(dedupeKey);
-
-                toPush.push(cleaned);
-                saved++;
-            }
-
-            if (toPush.length > 0) {
-                await Dataset.pushData(toPush);
-                log.info(`Saved ${toPush.length} products from page ${pageNoFromApi}. source=${currentSource}. Total: ${saved}/${resultsTargetLabel}`);
-            }
-
-            pagesVisited++;
-            if (items.length === 0) break;
-            if (saved >= RESULTS_WANTED) break;
-            if (totalPagesHint && pageNoFromApi >= totalPagesHint) break;
-
-            const nextPage = pageNoFromApi + 1;
-            const nextPageUrl = buildPaginatedListingUrl(seedUrl, nextPage);
-
-            if (!nextPageUrl || nextPageUrl === currentPageUrl) break;
-
-            const nextPageResult = await fetchListingFromPageState({
-                pageUrl: nextPageUrl,
-                userAgent: sessionUserAgent,
-                cookieJar,
-                proxyConfiguration,
-                autoProxyConfiguration,
+    try {
+        // One retry with a fresh browser session covers a blocked or dead proxy exit.
+        for (let session = 0; session < 2 && saved === 0; session++) {
+            const proxy = createProxy ? await createProxy() : undefined;
+            const context = await browser.newContext({
+                proxy,
+                locale: 'en-US',
+                timezoneId: 'America/New_York',
+                viewport: { width: 1366, height: 768 },
             });
+            const page = await context.newPage();
 
-            if (!nextPageResult.listingData || !Array.isArray(nextPageResult.listingData.items)) {
-                break;
+            try {
+                for (const seedUrl of inputUrls) {
+                    if (saved >= RESULTS_WANTED) break;
+
+                    const firstPageResult = await loadListingState(page, seedUrl);
+                    if (!firstPageResult.listingData) {
+                        const reason = firstPageResult.blocked ? 'Cloudflare challenge' : 'no listing payload';
+                        log.warning(
+                            `Seed URL skipped (${reason}, status=${firstPageResult.statusCode || 'n/a'}, title="${firstPageResult.title || ''}"): ${seedUrl}`,
+                        );
+                        continue;
+                    }
+
+                    let { listingData } = firstPageResult;
+                    let currentPageUrl = seedUrl;
+                    let pagesVisited = 0;
+                    let totalPagesHint = null;
+
+                    while (pagesVisited < MAX_PAGES && saved < RESULTS_WANTED) {
+                        const listingCategory = extractCategoryName(listingData, currentPageUrl);
+                        const { items } = listingData;
+                        const pageNoFromApi = Number(listingData.pageNumber || pagesVisited + 1);
+                        const itemsPerPage = Number(listingData.itemsPerPage || items.length) || items.length || 0;
+                        const totalCount = Number(listingData.count) || null;
+
+                        if (totalCount && itemsPerPage) {
+                            totalPagesHint = Math.ceil(totalCount / itemsPerPage);
+                        }
+
+                        const toPush = [];
+                        for (const item of items) {
+                            if (saved >= RESULTS_WANTED) break;
+
+                            const mapped = mapListingItem(item, currentPageUrl, listingCategory);
+                            const cleaned = pruneEmpty(mapped);
+                            if (!cleaned || !cleaned.name) continue;
+
+                            const dedupeKey = buildProductKey(cleaned);
+                            if (!dedupeKey || seenProducts.has(dedupeKey)) continue;
+                            seenProducts.add(dedupeKey);
+
+                            toPush.push(cleaned);
+                            saved++;
+                        }
+
+                        if (toPush.length > 0) {
+                            await Dataset.pushData(toPush);
+                            log.info(
+                                `Saved ${toPush.length} products from page ${pageNoFromApi}. Total: ${saved}/${resultsTargetLabel}`,
+                            );
+                        }
+
+                        pagesVisited++;
+                        if (items.length === 0) break;
+                        if (saved >= RESULTS_WANTED) break;
+                        if (totalPagesHint && pageNoFromApi >= totalPagesHint) break;
+
+                        const nextPageUrl = buildPaginatedListingUrl(seedUrl, pageNoFromApi + 1);
+                        if (!nextPageUrl || nextPageUrl === currentPageUrl) break;
+
+                        const nextPageResult = await loadListingState(page, nextPageUrl);
+                        if (!nextPageResult.listingData) break;
+
+                        const nextListingData = nextPageResult.listingData;
+                        const returnedPageNumber = Number(nextListingData.pageNumber || pageNoFromApi + 1);
+                        if (Number.isFinite(returnedPageNumber) && returnedPageNumber <= pageNoFromApi) break;
+
+                        listingData = nextListingData;
+                        currentPageUrl = buildPaginatedListingUrl(seedUrl, returnedPageNumber);
+                    }
+                }
+
+                if (saved === 0) {
+                    diagnostics = await page
+                        .evaluate(() => {
+                            // eslint-disable-next-line no-underscore-dangle -- B&H page global
+                            const stores = window.__PRELOADED_DATA || {};
+                            const listing = stores.ListingStore;
+                            const divs = [...document.querySelectorAll('.bh-preloaded-data[data-data]')];
+                            return {
+                                title: document.title,
+                                url: location.href,
+                                globalListing: Boolean(listing?.state?.response?.data),
+                                storeCount: Object.keys(stores).length,
+                                divStores: divs.map((element) => {
+                                    try {
+                                        return Object.keys(JSON.parse(element.getAttribute('data-data'))).join(',');
+                                    } catch {
+                                        return 'parse-fail';
+                                    }
+                                }),
+                                productLinks: document.querySelectorAll('a[href*="/c/product/"]').length,
+                                webdriver: navigator.webdriver,
+                            };
+                        })
+                        .catch((error) => ({ error: error.message }));
+                }
+            } finally {
+                await context.close().catch(() => {});
             }
-
-            const nextListingData = nextPageResult.listingData;
-            const returnedPageNumber = Number(nextListingData.pageNumber || nextPage);
-            if (Number.isFinite(returnedPageNumber) && returnedPageNumber <= pageNoFromApi) {
-                break;
-            }
-
-            listingData = nextListingData;
-            pageNumber = returnedPageNumber;
-            currentPageUrl = buildPaginatedListingUrl(seedUrl, returnedPageNumber);
-            currentSource = nextPageResult.source || currentSource;
         }
+    } finally {
+        await browser.close().catch(() => {});
     }
 
-    log.info(`Actor finished ✅ Total saved products: ${saved}`);
+    if (saved === 0) {
+        throw new Error(
+            `No products extracted: no B&H Photo product could be read from the supplied URLs. Diagnostics: ${JSON.stringify(diagnostics)}`,
+        );
+    }
+
+    log.info(`Actor finished. Total saved products: ${saved}`);
 });

@@ -63,12 +63,12 @@ The actor processes each supplied URL and removes duplicate products across page
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrls` | Array | No | From `INPUT.json` | B&H Photo URLs. Each entry can be a URL string or an object such as `{ "url": "https://..." }`. At least one URL is needed when no default is available. |
+| `startUrls` | Array | No | Digital Cameras category URL | B&H Photo URLs. Each entry can be a URL string or an object such as `{ "url": "https://..." }`. |
 | `results_wanted` | Integer | No | `20` | Maximum number of products to save. Use `0` or a negative value for no product limit. |
 | `max_pages` | Integer | No | `3` | Maximum number of listing pages to process for each starting URL. Values are limited to the supported range of 1 to 200. |
-| `proxyConfiguration` | Object | No | Disabled | Optional proxy settings. Supports `useApifyProxy`, `proxyUrls`, `apifyProxyGroups`, and `apifyProxyCountry`. |
+| `proxyConfiguration` | Object | No | Apify Residential (US) | Proxy settings. Supports `useApifyProxy`, `proxyUrls`, `apifyProxyGroups`, and `apifyProxyCountry`. Set `{}` to run without a proxy. Residential proxy traffic is billed to the Actor owner. |
 
-Runtime input takes priority over the local `INPUT.json` defaults. Use complete public B&H Photo URLs, preferably copied from the category or search page you want to collect.
+Values you pass in the run input take priority over the schema defaults. Use complete public B&H Photo URLs, preferably copied from the category or search page you want to collect.
 
 ## Output Data
 
@@ -232,6 +232,10 @@ Fields are omitted when the B&H Photo listing does not provide a usable value. A
 ### Can I run this Actor on a schedule?
 
 Yes. Create an Apify schedule to collect the same categories or searches hourly, daily, weekly, or at another interval supported by your workflow.
+
+### Why is a run slower than a plain HTTP scraper?
+
+B&H Photo serves its listing pages behind a challenge that rejects plain HTTP clients. The actor lets each listing page render fully and reads the product data the page exposes, so a page takes a few seconds and a blocked attempt costs one automatic retry. A run with the default input takes about a minute. Runs use Apify Residential proxies by default because direct connections are challenged more often; set `proxyConfiguration` to `{}` to run without a proxy.
 
 ### Is it legal to collect B&H Photo data?
 

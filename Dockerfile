@@ -1,16 +1,9 @@
-FROM alpine:latest
+FROM apify/actor-node-playwright-chrome:22
 
-RUN apk add --no-cache nodejs npm
+COPY --chown=myuser:myuser package*.json ./
 
-RUN addgroup app && adduser app -G app -D
-WORKDIR /home/app
-USER app
+RUN npm install --omit=dev --no-audit --no-fund
 
-COPY --chown=app:app package*.json ./
-RUN npm i --omit=dev && rm -r ~/.npm || true
-
-COPY --chown=app:app . ./
-
-ENV APIFY_LOG_LEVEL=INFO
+COPY --chown=myuser:myuser . ./
 
 CMD npm start --silent
