@@ -1,10 +1,17 @@
 import { Actor, Dataset, log } from 'apify';
+import { Impit } from 'impit';
 import { chromium } from 'playwright';
+
+import { parseListingStateFromHtml } from './listing-html.js';
 
 const CHROME_EXECUTABLE_PATH = process.env.APIFY_CHROME_EXECUTABLE_PATH || undefined;
 
-// Cloudflare challenges every non-browser client on bhphotovideo.com, so the
-// listing state is read from a real browser page instead of raw HTTP.
+// Cloudflare serves the SSR listing payload to the Firefox and okhttp TLS
+// fingerprints and challenges the Chrome ones, so the fast path uses HTTP and
+// the browser is only a fallback for IPs that get challenged anyway.
+const HTTP_PROFILES = ['firefox', 'okhttp'];
+const HTTP_ATTEMPTS_PER_PROFILE = 3;
+const HTTP_RETRY_BASE_DELAY_MS = 700;
 const LISTING_STATE_TIMEOUT_MS = 45000;
 
 const clampInt = (value, { min, max, defaultValue }) => {
@@ -449,6 +456,69 @@ const loadListingState = async (page, url, maxAttempts = 3) => {
     return { statusCode, listingData: null, blocked, title };
 };
 
+const sleep = (ms) =>
+    new Promise((resolve) => {
+        setTimeout(resolve, ms);
+    });
+
+const createHttpSession = (proxy) => ({
+    // Mutable order: the profile that last worked is tried first for the rest of the session.
+    order: HTTP_PROFILES.map((browser) => ({
+        browser,
+        client: new Impit({
+            browser,
+            proxyUrl: proxy?.url,
+            timeout: 30000,
+            headers: { accept: 'text/html,application/xhtml+xml', 'accept-language': 'en-US,en;q=0.9' },
+        }),
+    })),
+});
+
+// A challenge says nothing about the URL, so the next attempt uses the other profile
+// instead of repeating the blocked one. Server and transport errors do get a retry.
+const isChallengeStatus = (status) => status === 403;
+const isTransientStatus = (status) => status === 408 || status === 429 || status >= 500;
+
+const fetchListingPage = async (httpSession, url) => {
+    let lastStatus = 0;
+
+    for (const entry of [...httpSession.order]) {
+        const { browser, client } = entry;
+
+        for (let attempt = 0; attempt < HTTP_ATTEMPTS_PER_PROFILE; attempt++) {
+            try {
+                const response = await client.fetch(url);
+                lastStatus = response.status;
+
+                if (response.status === 200) {
+                    const listingData = parseListingStateFromHtml(await response.text());
+                    if (!listingData) break;
+
+                    if (httpSession.order[0] !== entry) {
+                        httpSession.order.splice(0, httpSession.order.length, entry, ...httpSession.order.filter((item) => item !== entry));
+                    }
+                    return { listingData, statusCode: 200, profile: browser };
+                }
+
+                if (isTransientStatus(response.status) && attempt < HTTP_ATTEMPTS_PER_PROFILE - 1) {
+                    await sleep(HTTP_RETRY_BASE_DELAY_MS * 2 ** attempt + Math.random() * 300);
+                    continue;
+                }
+            } catch {
+                if (attempt < HTTP_ATTEMPTS_PER_PROFILE - 1) {
+                    await sleep(HTTP_RETRY_BASE_DELAY_MS * 2 ** attempt + Math.random() * 300);
+                    continue;
+                }
+            }
+
+            break;
+        }
+    }
+
+    return { listingData: null, statusCode: lastStatus };
+};
+
+// `url` is kept for impit (it takes a full proxy URL); Playwright takes the parts.
 const parseProxyUrl = (proxyUrl) => {
     if (!proxyUrl) return undefined;
 
@@ -458,6 +528,7 @@ const parseProxyUrl = (proxyUrl) => {
             server: `${u.protocol}//${u.host}`,
             username: decodeURIComponent(u.username) || undefined,
             password: decodeURIComponent(u.password) || undefined,
+            url: proxyUrl,
         };
     } catch {
         return undefined;
@@ -653,7 +724,7 @@ const mapListingItem = (item, pageUrl, listingCategory) => {
 };
 
 Actor.main(async () => {
-    log.info('Actor started: reading B&H Photo listing state from browser pages');
+    log.info('Actor started: reading B&H Photo listing state');
 
     const input = (await Actor.getInput()) || {};
     const resultsLimit = parseResultsLimit(input.results_wanted, 20);
@@ -666,36 +737,89 @@ Actor.main(async () => {
         throw new Error('Missing start URLs. Provide `startUrls` in the Actor input.');
     }
 
+    const isBhUrl = (url) => {
+        try {
+            return /(^|\.)bhphotovideo\.com$/i.test(new URL(url).hostname);
+        } catch {
+            return false;
+        }
+    };
+
+    const validUrls = inputUrls.filter(isBhUrl);
+    if (validUrls.length === 0) {
+        throw new Error(
+            `No usable start URL: ${inputUrls.join(', ')}. Use B&H Photo listing URLs (https://www.bhphotovideo.com/...).`,
+        );
+    }
+    if (validUrls.length < inputUrls.length) {
+        log.warning(`Ignored ${inputUrls.length - validUrls.length} start URL(s) outside bhphotovideo.com`);
+    }
+
     log.info(`Run limits: products=${resultsTargetLabel}, max_pages=${MAX_PAGES}`);
 
     const createProxy = await createProxyFactory(input.proxyConfiguration);
-    const browser = await chromium.launch({
-        executablePath: CHROME_EXECUTABLE_PATH,
-        headless: false,
-        args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
-    });
+
+    let browser = null;
+    const getBrowser = async () => {
+        if (!browser) {
+            browser = await chromium.launch({
+                executablePath: CHROME_EXECUTABLE_PATH,
+                headless: false,
+                args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
+            });
+        }
+        return browser;
+    };
 
     const seenProducts = new Set();
     let saved = 0;
+    let usedSource = null;
     let diagnostics = null;
 
     try {
         // One retry with a fresh browser session covers a blocked or dead proxy exit.
         for (let session = 0; session < 2 && saved === 0; session++) {
             const proxy = createProxy ? await createProxy() : undefined;
-            const context = await browser.newContext({
-                proxy,
-                locale: 'en-US',
-                timezoneId: 'America/New_York',
-                viewport: { width: 1366, height: 768 },
-            });
-            const page = await context.newPage();
+            const httpSession = createHttpSession(proxy);
+            let useHttp = true;
+            let context = null;
+            let page = null;
+
+            const loadPage = async (url) => {
+                if (useHttp) {
+                    const httpResult = await fetchListingPage(httpSession, url);
+                    if (httpResult.listingData) return { ...httpResult, source: 'http' };
+
+                    // A challenge is IP level, so stop paying for it on every page.
+                    if (isChallengeStatus(httpResult.statusCode)) {
+                        useHttp = false;
+                        log.info(`HTTP listing challenged, continuing in the browser: ${url}`);
+                    }
+                }
+
+                try {
+                    if (!page) {
+                        context = await (await getBrowser()).newContext({
+                            proxy: proxy ? { server: proxy.server, username: proxy.username, password: proxy.password } : undefined,
+                            locale: 'en-US',
+                            timezoneId: 'America/New_York',
+                            viewport: { width: 1366, height: 768 },
+                        });
+                        page = await context.newPage();
+                    }
+
+                    return { ...(await loadListingState(page, url)), source: 'browser' };
+                } catch (error) {
+                    log.warning(`Browser fallback unavailable: ${error.message.split('\n')[0]}`);
+                    return { listingData: null, statusCode: 0, blocked: false, title: '' };
+                }
+            };
 
             try {
-                for (const seedUrl of inputUrls) {
+                for (const seedUrl of validUrls) {
                     if (saved >= RESULTS_WANTED) break;
 
-                    const firstPageResult = await loadListingState(page, seedUrl);
+                    const firstPageResult = await loadPage(seedUrl);
                     if (!firstPageResult.listingData) {
                         const reason = firstPageResult.blocked ? 'Cloudflare challenge' : 'no listing payload';
                         log.warning(
@@ -704,6 +828,7 @@ Actor.main(async () => {
                         continue;
                     }
 
+                    usedSource = firstPageResult.source;
                     let { listingData } = firstPageResult;
                     let currentPageUrl = seedUrl;
                     let pagesVisited = 0;
@@ -751,8 +876,9 @@ Actor.main(async () => {
                         const nextPageUrl = buildPaginatedListingUrl(seedUrl, pageNoFromApi + 1);
                         if (!nextPageUrl || nextPageUrl === currentPageUrl) break;
 
-                        const nextPageResult = await loadListingState(page, nextPageUrl);
+                        const nextPageResult = await loadPage(nextPageUrl);
                         if (!nextPageResult.listingData) break;
+                        usedSource = nextPageResult.source;
 
                         const nextListingData = nextPageResult.listingData;
                         const returnedPageNumber = Number(nextListingData.pageNumber || pageNoFromApi + 1);
@@ -763,7 +889,7 @@ Actor.main(async () => {
                     }
                 }
 
-                if (saved === 0) {
+                if (saved === 0 && page) {
                     diagnostics = await page
                         .evaluate(() => {
                             // eslint-disable-next-line no-underscore-dangle -- B&H page global
@@ -789,11 +915,11 @@ Actor.main(async () => {
                         .catch((error) => ({ error: error.message }));
                 }
             } finally {
-                await context.close().catch(() => {});
+                await context?.close().catch(() => {});
             }
         }
     } finally {
-        await browser.close().catch(() => {});
+        await browser?.close().catch(() => {});
     }
 
     if (saved === 0) {
@@ -802,5 +928,5 @@ Actor.main(async () => {
         );
     }
 
-    log.info(`Actor finished. Total saved products: ${saved}`);
+    log.info(`Actor finished. Total saved products: ${saved} (source=${usedSource || 'unknown'})`);
 });

@@ -1,10 +1,11 @@
 {
   "name": "bh-photo-scraper",
-  "version": "1.1",
+  "version": "1.2",
   "description": "B&H Photo product scraper. Reads the listing state exposed by B&H Photo listing pages in a real browser.",
   "type": "module",
   "dependencies": {
     "apify": "^3.8.0",
+    "impit": "^0.14.9",
     "playwright": "^1.65.1"
   },
   "scripts": {
@@ -13,7 +14,7 @@
     "format:check": "prettier --check .",
     "lint": "eslint",
     "lint:fix": "eslint --fix",
-    "test": "echo \"Error: oops, the Actor has no tests yet, sad!\" && exit 1"
+    "test": "node --test test/"
   },
   "author": "Shahid Irfan",
   "license": "ISC",

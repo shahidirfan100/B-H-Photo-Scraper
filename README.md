@@ -66,7 +66,7 @@ The actor processes each supplied URL and removes duplicate products across page
 | `startUrls` | Array | No | Digital Cameras category URL | B&H Photo URLs. Each entry can be a URL string or an object such as `{ "url": "https://..." }`. |
 | `results_wanted` | Integer | No | `20` | Maximum number of products to save. Use `0` or a negative value for no product limit. |
 | `max_pages` | Integer | No | `3` | Maximum number of listing pages to process for each starting URL. Values are limited to the supported range of 1 to 200. |
-| `proxyConfiguration` | Object | No | Apify Residential (US) | Proxy settings. Supports `useApifyProxy`, `proxyUrls`, `apifyProxyGroups`, and `apifyProxyCountry`. Set `{}` to run without a proxy. Residential proxy traffic is billed to the Actor owner. |
+| `proxyConfiguration` | Object | No | Apify Residential | Proxy settings. Supports `useApifyProxy`, `proxyUrls`, `apifyProxyGroups`, and `apifyProxyCountry`. Residential exits in any country work; no country pin is needed. Set `{}` to run without a proxy. Residential proxy traffic is billed to the Actor owner. |
 
 Values you pass in the run input take priority over the schema defaults. Use complete public B&H Photo URLs, preferably copied from the category or search page you want to collect.
 
@@ -136,7 +136,7 @@ Process several B&H Photo listing sources in one run:
 
 ### Larger Collection with Apify Proxy
 
-Collect products across more pages and enable Apify Proxy when your run needs additional connection stability:
+Collect products across more pages with the default Apify Residential proxy:
 
 ```json
 {
@@ -149,8 +149,7 @@ Collect products across more pages and enable Apify Proxy when your run needs ad
   "max_pages": 10,
   "proxyConfiguration": {
     "useApifyProxy": true,
-    "apifyProxyGroups": ["RESIDENTIAL"],
-    "apifyProxyCountry": "US"
+    "apifyProxyGroups": ["RESIDENTIAL"]
   }
 }
 ```
@@ -233,9 +232,17 @@ Fields are omitted when the B&H Photo listing does not provide a usable value. A
 
 Yes. Create an Apify schedule to collect the same categories or searches hourly, daily, weekly, or at another interval supported by your workflow.
 
-### Why is a run slower than a plain HTTP scraper?
+### How fast is a run?
 
-B&H Photo serves its listing pages behind a challenge that rejects plain HTTP clients. The actor lets each listing page render fully and reads the product data the page exposes, so a page takes a few seconds and a blocked attempt costs one automatic retry. A run with the default input takes about a minute. Runs use Apify Residential proxies by default because direct connections are challenged more often; set `proxyConfiguration` to `{}` to run without a proxy.
+Each listing page is read in about a second, so 20 products normally arrive in a few seconds and a three-page run of 60 products takes a few more. If an IP is challenged, the actor retries on a second connection profile and then switches to a full browser page for that session, which costs a few seconds per page but still returns the products.
+
+### Do I need a proxy in a specific country?
+
+No. The actor does not depend on a US exit; any residential exit works. Connect from a residential or office IP and a proxy is optional. Runs started from a datacenter IP are usually challenged by B&H Photo, so the default residential proxy is recommended on Apify.
+
+### What happens when B&H Photo blocks a request?
+
+The actor retries the page, then switches to a full browser session, which usually passes the challenge. If a whole session produces no products, it repeats the run once with a fresh proxy session. A run that still reads no product fails with an explicit error instead of reporting an empty success.
 
 ### Is it legal to collect B&H Photo data?
 

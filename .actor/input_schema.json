@@ -40,14 +40,13 @@
     "proxyConfiguration": {
       "title": "Proxy configuration",
       "type": "object",
-      "description": "Proxy for browser sessions. Defaults to Apify Residential (US) because B&H Photo challenges direct connections. Set an empty object to run without a proxy, or pick another Apify proxy group.",
+      "description": "Proxy used for the requests. Defaults to Apify Residential without a country pin; any residential exit works. Set an empty object to run without a proxy (fine from a residential or office IP, datacenter IPs are usually challenged).",
       "editor": "proxy",
       "default": {
         "useApifyProxy": true,
         "apifyProxyGroups": [
           "RESIDENTIAL"
-        ],
-        "apifyProxyCountry": "US"
+        ]
       }
     }
   },
