@@ -1,6 +1,6 @@
 ## What does B&H Photo Product Scraper do?
 
-B&H Photo Product Scraper collects structured product listing data from B&H Photo category, search, and listing pages. Provide one or more public B&H Photo URLs in `startUrls`, set the result and page limits, and receive a dataset containing product names, brands, prices, stock status, ratings, images, product identifiers, and source URLs.
+B&H Photo Product Scraper collects structured product listing data from B&H Photo category listing pages. Provide one or more public B&H Photo `/c/buy/` URLs in `startUrls`, set the result and page limits, and receive a dataset containing product names, brands, prices, stock status, ratings, images, product identifiers, and source URLs.
 
 The dataset is useful for photography equipment research, price comparison, inventory monitoring, competitor analysis, catalog building, and e-commerce data workflows. Results can be downloaded from Apify in JSON, CSV, Excel, XML, and other supported formats.
 
@@ -9,7 +9,7 @@ The dataset is useful for photography equipment research, price comparison, inve
 - **Photography catalog research** - Collect cameras, lenses, lighting, audio, computers, accessories, and other products from selected B&H Photo categories.
 - **Price comparison** - Store current prices, displayed currency, sale information, savings, and product identifiers for comparison workflows.
 - **Inventory monitoring** - Track whether products are in stock, out of stock, limited, discontinued, preorder, or otherwise unavailable when B&H Photo publishes that status.
-- **Product discovery** - Start with search pages or category URLs to build a focused product list without manually copying each result.
+- **Product discovery** - Start with category URLs to build a focused product list without manually copying each result.
 - **Review and rating analysis** - Capture review counts and ratings when they are available in the listing data.
 - **Image and catalog enrichment** - Save the featured image, gallery images, product descriptions, category paths, manufacturer part numbers, and B&H identifiers.
 - **Repeatable data collection** - Run on demand, schedule recurring runs, send results through webhooks, or access datasets through the Apify API.
@@ -52,7 +52,7 @@ Additional listing information such as promotions, rebates, buying options, ship
 ## How to scrape B&H Photo data
 
 1. Open B&H Photo Product Scraper in Apify Store.
-2. Add one or more public B&H Photo category, search, or listing URLs to `startUrls`.
+2. Add one or more public B&H Photo category listing URLs (`/c/buy/...`) to `startUrls`.
 3. Set `results_wanted` and `max_pages` for the size of the collection.
 4. Start the run and review the dataset preview.
 5. Export the results or connect the dataset to a scheduled workflow, webhook, spreadsheet, or application.
@@ -63,12 +63,12 @@ The actor processes each supplied URL and removes duplicate products across page
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrls` | Array | No | Digital Cameras category URL | B&H Photo URLs. Each entry can be a URL string or an object such as `{ "url": "https://..." }`. |
+| `startUrls` | Array | No | Digital Cameras category URL | B&H Photo category listing URLs (`/c/buy/...`). Each entry can be a URL string or an object such as `{ "url": "https://..." }`. Search, browse, and product pages are ignored. |
 | `results_wanted` | Integer | No | `20` | Maximum number of products to save. Use `0` or a negative value for no product limit. |
 | `max_pages` | Integer | No | `3` | Maximum number of listing pages to process for each starting URL. Values are limited to the supported range of 1 to 200. |
 | `proxyConfiguration` | Object | No | Apify Residential | Proxy settings. Supports `useApifyProxy`, `proxyUrls`, `apifyProxyGroups`, and `apifyProxyCountry`. Residential exits in any country work; no country pin is needed. Set `{}` to run without a proxy. Residential proxy traffic is billed to the Actor owner. |
 
-Values you pass in the run input take priority over the schema defaults. Use complete public B&H Photo URLs, preferably copied from the category or search page you want to collect.
+Values you pass in the run input take priority over the schema defaults. Use complete public B&H Photo category listing URLs copied from the page you want to collect.
 
 ## Output Data
 
@@ -112,9 +112,9 @@ Collect products from a B&H Photo digital cameras category:
 }
 ```
 
-### Multiple Categories and Search Pages
+### Multiple Categories
 
-Process several B&H Photo listing sources in one run:
+Process several B&H Photo categories in one run:
 
 ```json
 {
@@ -124,9 +124,6 @@ Process several B&H Photo listing sources in one run:
     },
     {
       "url": "https://www.bhphotovideo.com/c/buy/Lenses/ci/9812"
-    },
-    {
-      "url": "https://www.bhphotovideo.com/c/search?q=video%20monitor&sts=ma"
     }
   ],
   "results_wanted": 100,
@@ -189,10 +186,10 @@ The following example shows one product record. Some optional fields may be abse
 
 ## Tips for best results
 
-- Use direct B&H Photo category or search URLs instead of shortened or tracking-heavy links.
+- Use direct B&H Photo category listing URLs instead of shortened or tracking-heavy links.
 - Start with `results_wanted: 20` and `max_pages: 1` to confirm that a URL returns the products you need.
 - Increase both limits gradually for larger catalog collections.
-- Use multiple starting URLs when you need to compare separate categories, brands, or search terms.
+- Use multiple starting URLs when you need to compare separate categories.
 - Use `sku`, `bhId`, or `url` to match products between scheduled runs.
 - Expect some fields to be missing when B&H Photo does not show that information in the listing data.
 - Review the dataset preview after a run because retailer pages, categories, and availability messages can change.
@@ -210,7 +207,11 @@ The following example shows one product record. Some optional fields may be abse
 
 ### Can I scrape multiple B&H Photo categories at once?
 
-Yes. Add multiple category, search, or listing URLs to `startUrls`. Products are deduplicated across the supplied URLs before they are saved.
+Yes. Add multiple category listing URLs to `startUrls`. Products are deduplicated across the supplied URLs before they are saved.
+
+### Can I use a search, browse, or product URL?
+
+No. Those pages do not ship the listing data that the actor reads. Supply a category listing URL such as `https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282`; other page types are ignored with a warning.
 
 ### Does the actor collect out-of-stock products?
 
@@ -230,11 +231,11 @@ Fields are omitted when the B&H Photo listing does not provide a usable value. A
 
 ### Can I run this Actor on a schedule?
 
-Yes. Create an Apify schedule to collect the same categories or searches hourly, daily, weekly, or at another interval supported by your workflow.
+Yes. Create an Apify schedule to collect the same categories hourly, daily, weekly, or at another interval supported by your workflow.
 
 ### How fast is a run?
 
-Each listing page is read in about a second, so 20 products normally arrive in a few seconds and a three-page run of 60 products takes a few more. If an IP is challenged, the actor retries on a second connection profile and then switches to a full browser page for that session, which costs a few seconds per page but still returns the products.
+Each listing page is read in about a second, so 20 products normally arrive in a few seconds and a three-page run of 60 products takes a few more. If an IP is challenged, the actor tries a second connection profile and then a full browser page for that request; a challenged IP can still make the run fail.
 
 ### Do I need a proxy in a specific country?
 

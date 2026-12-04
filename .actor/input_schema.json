@@ -7,7 +7,7 @@
     "startUrls": {
       "title": "Start URLs",
       "type": "array",
-      "description": "B&H Photo listing URLs to scrape (category, collection, or search result pages).",
+      "description": "B&H Photo category listing URLs (/c/buy/...). Search, browse, and product pages do not expose a listing and are ignored.",
       "editor": "requestListSources",
       "prefill": [
         {

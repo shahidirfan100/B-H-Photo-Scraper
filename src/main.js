@@ -3,6 +3,7 @@ import { Impit } from 'impit';
 import { chromium } from 'playwright';
 
 import { parseListingStateFromHtml } from './listing-html.js';
+import { isSupportedListingUrl } from './listing-urls.js';
 
 const CHROME_EXECUTABLE_PATH = process.env.APIFY_CHROME_EXECUTABLE_PATH || undefined;
 
@@ -12,7 +13,7 @@ const CHROME_EXECUTABLE_PATH = process.env.APIFY_CHROME_EXECUTABLE_PATH || undef
 const HTTP_PROFILES = ['firefox', 'okhttp'];
 const HTTP_ATTEMPTS_PER_PROFILE = 3;
 const HTTP_RETRY_BASE_DELAY_MS = 700;
-const LISTING_STATE_TIMEOUT_MS = 45000;
+const LISTING_STATE_TIMEOUT_MS = 20000;
 
 const clampInt = (value, { min, max, defaultValue }) => {
     const num = Number.isFinite(Number(value)) ? Number(value) : defaultValue;
@@ -424,7 +425,7 @@ const waitForListingState = async (page, timeout) => {
     return page.evaluate(readListingState).catch(() => null);
 };
 
-const loadListingState = async (page, url, maxAttempts = 3) => {
+const loadListingState = async (page, url, maxAttempts = 2) => {
     let statusCode = 0;
     let blocked = false;
     let title = '';
@@ -439,7 +440,7 @@ const loadListingState = async (page, url, maxAttempts = 3) => {
             continue;
         }
 
-        const listingData = await waitForListingState(page, 20000);
+        const listingData = await waitForListingState(page, 10000);
         if (listingData) {
             return { statusCode, listingData, blocked: false };
         }
@@ -450,7 +451,7 @@ const loadListingState = async (page, url, maxAttempts = 3) => {
 
         // The challenge solves itself in a real browser; a fresh request then gets the page.
         log.warning(`Cloudflare challenge on ${url}, retry ${attempt + 1}/${maxAttempts}`);
-        await page.waitForTimeout(5000);
+        await page.waitForTimeout(2000);
     }
 
     return { statusCode, listingData: null, blocked, title };
@@ -553,12 +554,10 @@ const createProxyFactory = async (proxyInput) => {
     try {
         proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
     } catch (error) {
-        log.warning(`Proxy: Apify proxy setup failed (${error.message}), running without proxy`);
-        return null;
+        throw new Error(`Apify proxy setup failed: ${error.message}`);
     }
     if (!proxyConfiguration?.newUrl) {
-        log.warning('Proxy: Apify proxy requested but no proxy URL was issued, running without proxy');
-        return null;
+        throw new Error('Apify proxy was requested but no proxy URL was issued; check proxyConfiguration in the input.');
     }
 
     log.info('Proxy: Apify proxy session');
@@ -737,22 +736,16 @@ Actor.main(async () => {
         throw new Error('Missing start URLs. Provide `startUrls` in the Actor input.');
     }
 
-    const isBhUrl = (url) => {
-        try {
-            return /(^|\.)bhphotovideo\.com$/i.test(new URL(url).hostname);
-        } catch {
-            return false;
-        }
-    };
-
-    const validUrls = inputUrls.filter(isBhUrl);
+    const validUrls = inputUrls.filter(isSupportedListingUrl);
     if (validUrls.length === 0) {
         throw new Error(
-            `No usable start URL: ${inputUrls.join(', ')}. Use B&H Photo listing URLs (https://www.bhphotovideo.com/...).`,
+            `No usable B&H category listing URL in ${inputUrls.join(', ')}. Supported URLs have the form /c/buy/<slug>/ci/<id>[/N/<id>][/pn/<n>]. Search, browse, and product pages do not expose a product listing.`,
         );
     }
     if (validUrls.length < inputUrls.length) {
-        log.warning(`Ignored ${inputUrls.length - validUrls.length} start URL(s) outside bhphotovideo.com`);
+        log.warning(
+            `Ignored ${inputUrls.length - validUrls.length} URL(s) without a /c/buy/ listing payload: ${inputUrls.filter((url) => !validUrls.includes(url)).join(', ')}`,
+        );
     }
 
     log.info(`Run limits: products=${resultsTargetLabel}, max_pages=${MAX_PAGES}`);
@@ -781,20 +774,18 @@ Actor.main(async () => {
         for (let session = 0; session < 2 && saved === 0; session++) {
             const proxy = createProxy ? await createProxy() : undefined;
             const httpSession = createHttpSession(proxy);
-            let useHttp = true;
+            let challengeLogged = false;
             let context = null;
             let page = null;
 
             const loadPage = async (url) => {
-                if (useHttp) {
-                    const httpResult = await fetchListingPage(httpSession, url);
-                    if (httpResult.listingData) return { ...httpResult, source: 'http' };
+                const httpResult = await fetchListingPage(httpSession, url);
+                if (httpResult.listingData) return { ...httpResult, source: 'http' };
 
-                    // A challenge is IP level, so stop paying for it on every page.
-                    if (isChallengeStatus(httpResult.statusCode)) {
-                        useHttp = false;
-                        log.info(`HTTP listing challenged, continuing in the browser: ${url}`);
-                    }
+                // The challenge is per IP, so a later page can still succeed over HTTP.
+                if (isChallengeStatus(httpResult.statusCode) && !challengeLogged) {
+                    challengeLogged = true;
+                    log.info('HTTP listing challenged, using the browser for blocked pages');
                 }
 
                 try {
