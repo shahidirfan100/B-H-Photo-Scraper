@@ -63,7 +63,7 @@ The actor processes each supplied URL and removes duplicate products across page
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrls` | Array | No | Digital Cameras category URL | B&H Photo category listing URLs (`/c/buy/...`). Each entry can be a URL string or an object such as `{ "url": "https://..." }`. Search, browse, and product pages are ignored. |
+| `startUrls` | Array | No | Digital Cameras category URL | B&H Photo category listing URLs (`/c/buy/...`), entered as `{ "url": "https://..." }` objects. Search, browse, and product URLs are blocked by the input form. |
 | `results_wanted` | Integer | No | `20` | Maximum number of products to save. Use `0` or a negative value for no product limit. |
 | `max_pages` | Integer | No | `3` | Maximum number of listing pages to process for each starting URL. Values are limited to the supported range of 1 to 200. |
 | `proxyConfiguration` | Object | No | Apify Residential | Proxy settings. Supports `useApifyProxy`, `proxyUrls`, `apifyProxyGroups`, and `apifyProxyCountry`. Residential exits in any country work; no country pin is needed. Set `{}` to run without a proxy. Residential proxy traffic is billed to the Actor owner. |
@@ -211,7 +211,7 @@ Yes. Add multiple category listing URLs to `startUrls`. Products are deduplicate
 
 ### Can I use a search, browse, or product URL?
 
-No. Those pages do not ship the listing data that the actor reads. Supply a category listing URL such as `https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282`; other page types are ignored with a warning.
+No. Those pages do not ship the listing data that the actor reads. Supply a category listing URL such as `https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282`; other page types are blocked by the input form, and an API input that bypasses the form still fails fast when no usable category URL is supplied.
 
 ### Does the actor collect out-of-stock products?
 

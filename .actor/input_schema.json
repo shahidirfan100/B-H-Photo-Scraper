@@ -1,14 +1,27 @@
 {
   "title": "B&H Photo Scraper",
-  "description": "Scrape products from B&H Photo category, collection, or search result pages.",
+  "description": "Scrape products from B&H Photo category listing pages.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
     "startUrls": {
       "title": "Start URLs",
       "type": "array",
-      "description": "B&H Photo category listing URLs (/c/buy/...). Search, browse, and product pages do not expose a listing and are ignored.",
+      "description": "B&H Photo category listing URLs only (/c/buy/<category>/ci/<id>[/N/<id>][/pn/<n>]). Search, browse, and product URLs are blocked by this form because they do not expose a product listing.",
       "editor": "requestListSources",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Listing URL",
+            "description": "A B&H category listing URL, for example https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282",
+            "pattern": "^https?://(?:[a-z0-9-]+\\.)*bhphotovideo\\.com/c/buy/[^/?#\\s]+/ci/\\d+(?:/N/\\d+)?(?:/pn/\\d+)?/?(?:\\?[^#\\s]*)?(?:#[^\\s]*)?$"
+          }
+        },
+        "required": ["url"]
+      },
       "prefill": [
         {
           "url": "https://www.bhphotovideo.com/c/buy/Digital-Cameras/ci/9811/N/4288586282"
