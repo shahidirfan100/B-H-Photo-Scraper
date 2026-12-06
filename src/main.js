@@ -860,7 +860,7 @@ Actor.main(async () => {
                         }
 
                         pagesVisited++;
-                        if (items.length === 0) break;
+                        if (pagesVisited >= MAX_PAGES || items.length === 0) break;
                         if (saved >= RESULTS_WANTED) break;
                         if (totalPagesHint && pageNoFromApi >= totalPagesHint) break;
 
